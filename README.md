@@ -13,7 +13,7 @@ Schism Protocol 是一个基于 [Tandem](https://github.com/releaseofliability/t
 
 这个想法来自我看过的多人协作生存录像。有人探路，有人运送物资，有人留在基地施工。我想试试，一个人能不能也体验到这样的配合，顺便在这个过程中学会读懂和维护 Java 代码。
 
-**当前进度**　已在 XPlus 26.3 中测试上游 Tandem。这个分支还没有发布独立版本，下面的实验尚未通过验收。
+**当前进度**　[Experiment 01](docs/experiment-01.md) 已在精简 Fabric 26.3 环境中通过双账号移动测试。这个分支还没有发布独立版本，XPlus 整合包兼容性待复测。
 
 ## 第一个实验 · 两个人，一个窗口
 

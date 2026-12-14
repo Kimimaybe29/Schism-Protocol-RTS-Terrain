@@ -20,6 +20,7 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerNameResolver;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.KeyboardInput;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.chat.Component;
@@ -78,6 +79,10 @@ public final class Tandem {
 
     public static boolean inBackground() {
         return context != null && context != active && client().isSameThread();
+    }
+
+    public static boolean isBackgroundPlayer(LocalPlayer player) {
+        return inBackground() && !context.closed && context.player == player && client().player == player;
     }
 
     public static void init() {

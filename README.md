@@ -1,149 +1,86 @@
-<p align="center">
-  <img src="icon.png" alt="Tandem" width="144" height="144">
-</p>
+# Schism Protocol · 裂解协议
 
-<h1 align="center">Tandem</h1>
-<p align="center">Several accounts and servers. One Minecraft client.</p>
-<p align="center">
-  <img alt="Minecraft 26.3" src="https://img.shields.io/badge/Minecraft-26.3-62B47A?style=flat-square">
-  <img alt="Fabric" src="https://img.shields.io/badge/loader-Fabric-DAD3A1?style=flat-square">
-  <img alt="NeoForge" src="https://img.shields.io/badge/loader-NeoForge-F39255?style=flat-square">
-  <img alt="Client side" src="https://img.shields.io/badge/environment-client-5671C2?style=flat-square">
-  <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?style=flat-square">
-  <img alt="Author Exocutor" src="https://img.shields.io/badge/author-Exocutor-444444?style=flat-square">
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square"></a>
-</p>
+这个项目是一个纯溜溜梅项目，作者刚学python，拿GPT乱玩玩java
 
-<p align="center">
-  <a href="https://launcher.ctf.mom"><img alt="Sponsored by CTF Launcher" src="https://img.shields.io/badge/Sponsored%20by-CTF%20Launcher-5865F2?style=for-the-badge"></a>
-</p>
+之后的readme都是GPT生成的，AI味比较重，见谅
 
-## About
 
-Tandem keeps several Minecraft players connected in one game instance. Join the same server with different accounts, connect to different servers, and choose which player you control.
 
-Press **Z** to cycle through connected players, or open a compact selector inspired by Minecraft's F3 + F4 menu. Each session keeps its own connection, world, inventory, position, dimension, game mode, experience, chat and HUD. Background sessions keep receiving updates while only the selected world is rendered.
 
-**Created by Exocutor.**
+> 我切换到另一个角色时，刚才跳下台阶的那个我，能自己落地吗？
 
-Licensed under the [MIT License](LICENSE).
+Schism Protocol 是一个基于 [Tandem](https://github.com/releaseofliability/tandem) 的 Minecraft Java 版客户端实验项目。我想在一个窗口里操控一支小队。即使我只看着其中一名玩家，其他人也能继续行动。
 
-## Features
+这个想法来自我看过的多人协作生存录像。有人探路，有人运送物资，有人留在基地施工。我想试试，一个人能不能也体验到这样的配合，顺便在这个过程中学会读懂和维护 Java 代码。
 
-- Multiple simultaneous connections in one Minecraft window.
-- Sessions on the same server or different Minecraft 26.3 servers.
-- One account connected to different servers at the same time.
-- A vanilla-style player selector with skin heads and animated selection.
-- Direct cycling with a configurable hotkey.
-- Per-session world data, server view distance and registry tags.
-- Microsoft account integration through In-Game Account Switcher.
-- Offline nicknames for servers with `online-mode=false`.
-- Settings through Mod Menu on Fabric and the mod configuration menu on NeoForge.
-- English and Russian translations.
+**当前进度**　已在 XPlus 26.3 中测试上游 Tandem。这个分支还没有发布独立版本，下面的实验尚未通过验收。
 
-## Installation
+## 第一个实验 · 两个人，一个窗口
 
-Requires **Minecraft Java Edition 26.3** and **Java 25**.
+Tandem 已经能让多个账号同时在线，并在不同维度的玩家之间切换。第一步是验证当输入和镜头交给 B 时，A 的移动能否继续正常同步。
 
-### Fabric
+在自己的测试服务器上，用两个账号做一次对照。先让 A 从两格高的平台走下，记录正常落地的表现。第二次在 A 离开平台后立刻切到 B，从 B 的视角观察 A，等几秒再切回。两次都记录服务端看到的 A 的高度。
 
-1. Install Fabric Loader 0.20.1 or newer for Minecraft 26.3.
-2. Install Fabric API for 26.3.
-3. Put the Fabric build of Tandem in your `mods` folder.
-4. Optionally install Mod Menu to access Tandem from the mod list.
-
-### NeoForge
-
-1. Install NeoForge 26.3.0.103 or newer for Minecraft 26.3.
-2. Put the NeoForge build of Tandem in your `mods` folder.
-3. Open Tandem's configuration from the mod list to manage connections.
-
-Tandem is **client-side**. Servers do not need to install it.
-
-## How to use
-
-1. Join your first server normally.
-2. Press **Ctrl + F6** to open connection management.
-3. Enter a server address and choose an account or offline nickname. This can be the address of another server.
-4. Wait for the player to finish loading.
-5. Press **Z** to cycle between players, or **F6** to choose one from the selector.
-
-The selector displays the selected player's name and server address. Leaving the server through Minecraft's normal disconnect flow closes all Tandem sessions. Disconnecting an individual player in Tandem keeps the other sessions connected.
-
-### Controls
-
-| Default key | Action |
+| 验收项 | 通过条件 |
 | --- | --- |
-| **Z** | Cycle to the next loaded player |
-| **F6** | Open the player selector |
-| **F6** or arrow keys in the selector | Move the selection |
-| **Enter** or click | Control the selected player |
-| **Escape** | Close the selector |
-| **F3 + F6** | Cycle while holding F3; release F3 to switch |
-| **Ctrl + F6** | Manage connections |
+| 后台落地 | 切回 A 之前，B 的画面和服务端坐标都显示 A 已落地 |
+| 输入独立 | 操控 B 前后移动时，A 不跟着走 |
+| 切换稳定 | 切回 A 时没有突然跳位，也没有继续执行 B 的按键 |
+| 退出干净 | 单独断开 B 后 A 仍能游玩，最后退出时客户端不崩溃 |
 
-The selector key and cycle key can be changed under **Options → Controls → Tandem**. Direct cycling works during gameplay and leaves chat and other open screens in control of their normal input.
+先在精简环境中复现，再逐个加入地图、动态光源和 Baritone。每次只改变一个条件。用相同视距和场景对比修改前后的帧时间、内存和切换延迟。
 
-## Accounts
+## 已观察到的问题
 
-### Microsoft accounts
+以下记录来自 Tandem `0.2.3+26.3` 与 XPlus 的组合。上游 [构建文件](https://github.com/releaseofliability/tandem/blob/main/build.gradle) 在首次检查时声明的是 `0.2.2+26.3`。复测时请同时记录源码提交号和实际加载的 JAR 版本。
 
-Install **In-Game Account Switcher** for your Minecraft version and loader, and add your accounts there. Tandem lists those accounts and asks IAS to refresh their authentication when connecting.
-
-Each identity on an online-mode server needs a valid Minecraft account. Tandem can use an account on different servers, but does not create additional identities for that account on the same server. Server rules and connection limits still apply.
-
-### Offline nicknames
-
-Enter a nickname in Tandem to connect to a server with `online-mode=false`. If the server uses `/register` or `/login`, enter those commands in that player's chat.
-
-## Configuration
-
-Tandem stores its settings in `config/tandem.properties`:
-
-```properties
-maxSessions=4
-animations=true
-offlineNames=
-```
-
-| Setting | Description |
+| 场景 | 观察结果 |
 | --- | --- |
-| `maxSessions` | Maximum simultaneous sessions, from 2 to 8 |
-| `animations` | Enable selector animations |
-| `offlineNames` | Saved offline nicknames |
+| 切走正在下落的玩家 | 从另一个账号看，角色会悬空。切回后位置突然变化。还需对照服务端坐标定位原因。 |
+| 加入第二个账号 | LambDynamicLights 曾在区块重建调度器为空时崩溃。 |
+| 多维度切换与退出 | Xaero 地图曾强制结束旧会话。退出时，大地图和小地图雷达都曾访问已卸载的世界。 |
+| Baritone 寻路 | 切换玩家后，寻路控制跟着前台玩家走，日志还显示世界缓存被反复卸载和加载。 |
 
-Microsoft account storage and token refresh are handled by IAS. Graphics, sound settings, resource packs and key assignments are shared by the client.
+## 三个项目如何分工
 
-## Resource packs and compatibility
+| 项目 | 负责什么 | 进度 |
+| --- | --- | --- |
+| **Schism Protocol · 裂解协议** | 管理每名玩家的连接、世界、输入和切换。一个账号从连接到断开的这段运行状态称为“会话”。 | 本仓库，先做双账号实验 |
+| **Schismata · 裂格** | 分配任务、控制行动。视角模块 Panopticon 负责等距视角、框选和多画面预览。 | 规划中 |
+| **Overthinker** | 可选的 AI 规划模块，把长期目标拆成小队任务。 | 规划中 |
 
-Tandem keeps the current client resource packs while multiple sessions are connected. Additional server resource-pack requests are declined. **Join a server that requires a resource pack before opening other sessions.**
+第一轮实验无需安装 Schismata、Overthinker 或 Baritone。先验证两个玩家能独立行动，再决定是否需要独立进程。
 
-Background players remain ordinary players: they can take damage, die, or be disconnected for inactivity. Memory use depends on the number of sessions, loaded worlds and view distances.
+## 从哪里读代码
 
-Tandem is in **alpha**. Microsoft authentication, secure chat and compatibility with other client mods are experimental. Mods that keep player or world data in global objects may require an integration.
+可以带着三个问题读，不必从头通读整个仓库。
 
-## API
+1. **一个玩家拥有哪些状态？** 打开 [Session.java](common/src/main/java/dev/exocutor/tandem/Session.java)，找出玩家、世界和网络连接分别存在哪里。
+2. **切换玩家时，哪些对象发生了变化？** 在 [Tandem.java](common/src/main/java/dev/exocutor/tandem/Tandem.java) 中对比 `select()` 和 `inSession()`。前者交出控制权，后者临时进入指定会话执行一段逻辑。
+3. **没有选中的玩家还在做什么？** 在同一文件的 `tick()` 中跟踪一次后台更新，看看重置输入、更新实体和调用 `sendChanges()` 的先后顺序。
 
-Account integrations implement `dev.exocutor.tandem.api.AccountProvider`. Register a provider through `TandemApi.register` or Java's `ServiceLoader`.
+## 在本地构建 Fabric 版
 
-- `TandemApi.sessions()` returns session information.
-- `TandemApi.select(UUID)` schedules a switch on the client thread.
-- `TandemApi.SWITCH_LISTENERS` receives control-change notifications.
+准备 JDK 25。在仓库根目录运行 Gradle 包装脚本，首次构建需要下载依赖。
 
-Read session information on the client thread.
-
-## Building
-
-With JDK 25 installed:
-
-```sh
-./gradlew :fabric:build :neoforge:build
-```
-
-On Windows:
+**Windows PowerShell**
 
 ```powershell
-.\gradlew.bat :fabric:build :neoforge:build
+.\gradlew.bat :fabric:build
 ```
 
-The JAR files are written to `fabric/build/libs` and `neoforge/build/libs`.
+**macOS / Linux**
+
+```sh
+./gradlew :fabric:build
+```
+
+构建产物位于 `fabric/build/libs/`。使用单独的 Minecraft 26.3 测试实例，安装 Fabric Loader 0.20.1 或更新版本及对应的 Fabric API。当前沿用上游模组 ID `tandem`，测试构建和原版 Tandem 只装其中一个。
+
+使用微软账号时，通过 [In-Game Account Switcher](https://modrinth.com/mod/in-game-account-switcher) 添加账号。进入服务器后，按 **Ctrl + F6** 管理连接，按 **Z** 轮换玩家，按 **F6** 选择玩家。请只在允许多账号测试的环境中使用。
+
+## 上游与许可
+
+感谢 Exocutor 开发的 [Tandem](https://github.com/releaseofliability/tandem)。完整的安装、账号设置、快捷键和兼容性说明见[上游 README](https://github.com/releaseofliability/tandem#readme)。
+
+上游代码采用 [MIT 许可](LICENSE)。Copyright (c) 2026 Exocutor.

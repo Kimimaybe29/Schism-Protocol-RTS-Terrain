@@ -295,6 +295,23 @@ exit $LASTEXITCODE
         $server.StandardInput.Flush()
         Wait-Until {LogHas $serverLog 'SCHISM_LONG_BATCH_VERIFIED'} 16 'Server did not confirm all and only matching embedded blocks'
         Set-Content -LiteralPath (Join-Path $signals 'batch-verified') -Value 'true'
+        Wait-Until {ClientSignal 'prepare-ordinary'} 30 'Did not reach simple mine regression'
+        foreach($command in @(
+            'fill 17 183 1 38 183 5 minecraft:stone',
+            'fill 17 184 1 38 188 5 minecraft:air',
+            'setblock 33 184 4 minecraft:oak_slab',
+            'setblock 33 184 5 minecraft:cobblestone',
+            'tp SchismataOne 23.5 184 3.5 -90 0',
+            'say SCHISM_ORDINARY_PLACED'
+        )) {$server.StandardInput.WriteLine($command)}
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_ORDINARY_PLACED'} 16 'Could not place exact single-target fixture'
+        Set-Content -LiteralPath (Join-Path $signals 'ordinary-placed') -Value 'true'
+        Wait-Until {ClientSignal 'verify-ordinary'} 65 'Ordinary mining target did not complete'
+        $server.StandardInput.WriteLine('execute if block 33 184 4 minecraft:air if block 33 184 5 minecraft:cobblestone run say SCHISM_ORDINARY_VERIFIED')
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_ORDINARY_VERIFIED'} 16 'Server did not confirm the exact single target'
+        Set-Content -LiteralPath (Join-Path $signals 'ordinary-verified') -Value 'true'
     }
     if($ExtraClientMods | Where-Object { $_ -and (Split-Path -Leaf $_) -match '^(voxy|distanthorizons)' }) {
         Wait-Until {ClientSignal 'prove-lod'} 65 'LOD proof warmup expired'

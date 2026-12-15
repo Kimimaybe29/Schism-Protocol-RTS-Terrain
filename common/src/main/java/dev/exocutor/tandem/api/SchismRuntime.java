@@ -33,7 +33,7 @@ public final class SchismRuntime {
     /** Live RTS foreground only, immediately before the vanilla entity tick. */
     public static final List<Consumer<UUID>> BEFORE_RTS_FOREGROUND_TICK = new CopyOnWriteArrayList<>();
 
-    public enum MineResult { RUNNING, DONE, OUT_OF_REACH, BLOCKED }
+    public enum MineResult { RUNNING, DONE, OUT_OF_REACH, OCCLUDED, BLOCKED, UNSUPPORTED_MODE, PROTECTED, CHANGED, DENIED }
     public enum AttackResult { RUNNING, DONE, OUT_OF_REACH, BLOCKED, LOST }
 
     private SchismRuntime() {}

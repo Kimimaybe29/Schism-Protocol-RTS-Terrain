@@ -170,6 +170,7 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         if (dev.exocutor.tandem.schismata.ui.SchismataRts.supportsNativeCutaway()) {
             testCaveLayers(c,a,b,observer);
             testLongTypedMining(c,a);
+            testOrdinaryDistantMining(c,a);
         }
         if (dev.exocutor.tandem.schismata.ui.SchismataRts.allowLodBackdrop()) testLodBackdrop(c,a);
         System.out.println("[SCHISM SMOKE] One client: RTS, concurrent movement, queued mining, observer, Z camera handoff");
@@ -391,6 +392,35 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         publish("verify-batch","only 3 dirt targets removed; other block intact");
         c.waitFor(mc -> Files.exists(signals.resolve("batch-verified")), 240);
         System.out.println("[SCHISM SMOKE] One typed mouse order moved to three embedded matches out to 14 blocks, preserving the nonmatching block.");
+    }
+
+    private void testOrdinaryDistantMining(ClientGameTestContext c, Session actor) {
+        c.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        c.waitFor(mc -> mc.gui.screen() == null, 80);
+        var slab=new BlockPos(33,184,4);
+        var neighbor=new BlockPos(33,184,5);
+        publish("prepare-ordinary","single distant partial block and a different untouched neighbor");
+        c.waitFor(mc -> Files.exists(signals.resolve("ordinary-placed")) && actor.player.getX() < 25
+                && actor.level.getBlockState(slab).is(net.minecraft.world.level.block.Blocks.OAK_SLAB),320);
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.getInput().pressKey(InputConstants.KEY_M);
+        c.waitTicks(10);
+        c.runOnClient(mc -> {
+            var screen=(SchismataRtsScreen)mc.gui.screen();
+            screen.mouseClicked(new MouseButtonEvent(12,61,new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT,0)),false);
+            // The distant slab's center may not itself be a clickable surface; clickFixture checks actual ray samples.
+            clickFixture(c,screen,null,slab,0);
+        });
+        try {
+            c.waitFor(mc -> actor.level.getBlockState(slab).isAir() && actor.level.getBlockState(neighbor).is(net.minecraft.world.level.block.Blocks.COBBLESTONE),900);
+        } catch(Throwable e) {
+            c.runOnClient(mc -> System.out.println("[SCHISM SMOKE] Ordinary diagnostic " + actor.player.position() + " " + SchismataOrders.status(actor.id)));
+            throw e;
+        }
+        publish("verify-ordinary","one distant slab removed, cobblestone unchanged");
+        c.waitFor(mc -> Files.exists(signals.resolve("ordinary-verified")),240);
+        System.out.println("[SCHISM SMOKE] Ordinary single-target right click approached and mined a distant partial block only.");
     }
 
     private static boolean hasPreviews(boolean tactical, Session... wanted) {

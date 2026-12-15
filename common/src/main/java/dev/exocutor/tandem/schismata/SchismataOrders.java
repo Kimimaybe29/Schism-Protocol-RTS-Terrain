@@ -35,10 +35,11 @@ public final class SchismataOrders {
         void cancel(UUID player);
     }
 
-    public enum MineStep { RUNNING, DONE, OUT_OF_REACH, BLOCKED }
+    public enum MineStep { RUNNING, DONE, OUT_OF_REACH, OCCLUDED, BLOCKED, UNSUPPORTED_MODE, PROTECTED, CHANGED, DENIED }
 
     private enum Kind { MOVE, MINE, ATTACK }
-    private record Order(Kind kind, BlockPos target, String dimension, UUID targetEntity, String targetName, Identifier blockType) {
+    private record Order(Kind kind, BlockPos target, String dimension, UUID targetEntity, String targetName,
+                         Identifier blockType, boolean batch) {
         String description() {
             if (kind == Kind.ATTACK) return "Attack " + targetName;
             return (kind == Kind.MOVE ? "Move to " : "Mine ")
@@ -55,6 +56,7 @@ public final class SchismataOrders {
     private static final int MAX_STANCE_TICKS = 20 * 10;
     private static final int MAX_STANCE_STALE_TICKS = 20 * 5;
     private static final int MAX_UNLOADED_TARGET_TICKS = 20 * 5;
+    private static final int OBSERVE_AIR_TICKS = 4;
     private static final Map<UUID, Plan> PLANS = new HashMap<>();
     private static final Map<UUID, Trail> TRAILS = new HashMap<>();
     private static Navigation navigation;
@@ -79,6 +81,8 @@ public final class SchismataOrders {
         int mineRouteTicks, mineStaleTicks, mineUnknownTicks;
         double mineBest;
         boolean mineObservedRunning;
+        int mineAirTicks;
+        Identifier mineExpectedType;
 
         void resetMineApproach() {
             mineTried.clear();
@@ -98,6 +102,8 @@ public final class SchismataOrders {
             paused = false;
             trackedMob = null;
             mineObservedRunning = false;
+            mineAirTicks = 0;
+            mineExpectedType = null;
             resetMineApproach();
         }
     }
@@ -144,7 +150,15 @@ public final class SchismataOrders {
     }
 
     public static boolean mine(UUID player, BlockPos target, String dimension, boolean append) {
-        return submit(player, target, dimension, append, Kind.MINE);
+        return mine(player, target, MiningBatch.observedType(player, target), dimension, append);
+    }
+
+    /** One explicit block only. Its identifier is rechecked in the actor's own world before every strike. */
+    public static boolean mine(UUID player, BlockPos target, Identifier expectedType, String dimension, boolean append) {
+        Objects.requireNonNull(player);
+        Objects.requireNonNull(target);
+        Objects.requireNonNull(dimension);
+        return submitOrder(player, new Order(Kind.MINE, target.immutable(), dimension, null, null, expectedType, false), append);
     }
 
     public static boolean attack(UUID actor, UUID entity, String dimension, boolean append) {
@@ -153,7 +167,7 @@ public final class SchismataOrders {
         Objects.requireNonNull(dimension);
         var target = SchismRuntime.attackTarget(actor, entity);
         if (target.isEmpty() || !target.get().alive() || !dimension.equals(target.get().dimension())) return false;
-        return submitOrder(actor, new Order(Kind.ATTACK, null, dimension, entity, target.get().name(), null), append);
+        return submitOrder(actor, new Order(Kind.ATTACK, null, dimension, entity, target.get().name(), null, false), append);
     }
 
     public static int mineType(UUID player, Identifier kind, String dimension, boolean append) {
@@ -168,7 +182,7 @@ public final class SchismataOrders {
         int queued = 0;
         var reserved = reservedMiningTargets(player, dimension, append);
         for (var target : MiningBatch.sample(player, kind, sample, reserved)) {
-            if (submitOrder(player, new Order(Kind.MINE, target, dimension, null, null, kind), append || queued != 0))
+            if (submitOrder(player, new Order(Kind.MINE, target, dimension, null, null, kind, true), append || queued != 0))
                 queued++;
         }
         if (queued == 0) event(player, "no_type", kind);
@@ -214,7 +228,8 @@ public final class SchismataOrders {
         Objects.requireNonNull(id);
         Objects.requireNonNull(pos);
         Objects.requireNonNull(dimension);
-        return submitOrder(id, new Order(kind, pos.immutable(), dimension, null, null, null), append);
+        if (kind == Kind.MINE) return mine(id, pos, dimension, append);
+        return submitOrder(id, new Order(kind, pos.immutable(), dimension, null, null, null, false), append);
     }
 
     private static boolean submitOrder(UUID id, Order order, boolean append) {
@@ -347,8 +362,7 @@ public final class SchismataOrders {
             finish(id, plan, "Cancelled: player changed dimension");
             return;
         }
-        boolean typedMine = order.kind == Kind.MINE && order.blockType != null;
-        if (++plan.ticks > (typedMine ? MAX_BATCH_TARGET_TICKS : MAX_ORDER_TICKS)) {
+        if (++plan.ticks > (order.batch ? MAX_BATCH_TARGET_TICKS : MAX_ORDER_TICKS)) {
             finish(id, plan, "Timed out: " + order.description());
             return;
         }
@@ -361,30 +375,9 @@ public final class SchismataOrders {
             finish(id, plan, "Arrived: " + order.target.toShortString());
             return;
         }
-        if (typedMine) {
-            batchMineStep(player, plan, order);
+        if (order.kind == Kind.MINE) {
+            mineStep(player, plan, order);
             return;
-        }
-        if (order.kind == Kind.MINE && (nearBlock(player, order.target) || plan.miningStarted)) {
-            MineStep step = mining.step(id, order.target);
-            if (step != MineStep.OUT_OF_REACH && plan.pathRequested) {
-                navigation.stop(id);
-                plan.pathRequested = false;
-            }
-            if (step == MineStep.DONE) {
-                finish(id, plan, "Block removed: " + order.target.toShortString());
-                return;
-            }
-            if (step == MineStep.RUNNING) {
-                plan.miningStarted = true;
-                plan.status = order.description();
-                return;
-            }
-            if (step == MineStep.BLOCKED) {
-                finish(id, plan, "Cannot mine: " + order.target.toShortString());
-                return;
-            }
-            plan.miningStarted = false;
         }
 
         plan.status = order.description();
@@ -394,20 +387,28 @@ public final class SchismataOrders {
             finish(id, plan, "No route: " + order.description());
             return;
         }
-        BlockPos feet = order.kind == Kind.MOVE ? order.target : approach(player, order.target, plan.pathAttempts);
+        BlockPos feet = order.target;
         plan.pathAttempts++;
         plan.restartDelay = RESTART_DELAY;
         plan.pathRequested = navigation.move(id, feet);
     }
 
-    /** One target in a finite FIFO: completion, mismatch and route failures all advance the batch. */
-    private static void batchMineStep(PlayerSnapshot player, Plan plan, Order order) {
+    /** One exact block whether requested by a click, an explicit plan, or a batch. */
+    private static void mineStep(PlayerSnapshot player, Plan plan, Order order) {
         UUID id = player.id();
         BlockPos target = order.target;
-        switch (MiningBatch.targetState(id, target, order.blockType)) {
+        Identifier expected = order.blockType == null ? plan.mineExpectedType : order.blockType;
+        switch (MiningBatch.targetState(id, target, expected)) {
             case ABSENT -> {
-                finish(id, plan, (plan.mineObservedRunning ? "Block removed: " : "Block already absent: ")
-                    + target.toShortString());
+                if (plan.mineObservedRunning && ++plan.mineAirTicks < OBSERVE_AIR_TICKS) {
+                    if (plan.miningStarted) mining.cancel(id);
+                    plan.miningStarted = false;
+                    stopMiningWalk(id, plan);
+                    plan.status = "Checking block removal: " + target.toShortString();
+                } else {
+                    finish(id, plan, (plan.mineObservedRunning ? "Block removed: " : "Block already absent: ")
+                        + target.toShortString());
+                }
                 return;
             }
             case CHANGED -> {
@@ -415,7 +416,15 @@ public final class SchismataOrders {
                 return;
             }
             case PROTECTED -> {
-                finish(id, plan, "Skipped protected block: " + target.toShortString());
+                finish(id, plan, "Protected or unbreakable block: " + target.toShortString());
+                return;
+            }
+            case UNSUPPORTED_MODE -> {
+                finish(id, plan, "RTS mining disabled in Creative / Spectator: " + target.toShortString());
+                return;
+            }
+            case DENIED -> {
+                finish(id, plan, "Mining denied by game rules or item: " + target.toShortString());
                 return;
             }
             case UNKNOWN -> {
@@ -426,26 +435,44 @@ public final class SchismataOrders {
                     finish(id, plan, "Skipped unloaded block: " + target.toShortString());
                 return;
             }
-            case KNOWN -> plan.mineUnknownTicks = 0;
+            case KNOWN -> {
+                plan.mineAirTicks = plan.mineUnknownTicks = 0;
+                if (expected == null) {
+                    expected = MiningBatch.observedType(id, target);
+                    plan.mineExpectedType = expected;
+                    if (expected == null) return;
+                }
+            }
         }
 
         var feet = BlockPos.containing(player.x(), player.y(), player.z());
         if (!feet.equals(plan.mineRejectedAt) && MiningBatch.visibleFromActor(id, target)) {
-            var step = mining.stepTyped(id, target, order.blockType);
-            if (step == MineStep.DONE) {
-                finish(id, plan, "Block removed: " + target.toShortString());
-                return;
+            var step = mining.stepTyped(id, target, expected);
+            switch (step) {
+                case DONE -> {
+                    plan.status = "Checking block removal: " + target.toShortString();
+                    return;
+                }
+                case RUNNING -> {
+                    stopMiningWalk(id, plan);
+                    plan.miningStarted = true;
+                    plan.mineObservedRunning = true;
+                    plan.status = order.description();
+                    return;
+                }
+                case PROTECTED -> { finish(id, plan, "Protected or unbreakable block: " + target.toShortString()); return; }
+                case CHANGED -> { finish(id, plan, "Skipped changed block: " + target.toShortString()); return; }
+                case UNSUPPORTED_MODE -> {
+                    finish(id, plan, "RTS mining disabled in Creative / Spectator: " + target.toShortString());
+                    return;
+                }
+                case DENIED -> { finish(id, plan, "Mining denied by game rules or item: " + target.toShortString()); return; }
+                case OCCLUDED, OUT_OF_REACH, BLOCKED -> {
+                    mining.cancel(id);
+                    plan.miningStarted = false;
+                    plan.mineRejectedAt = feet;
+                }
             }
-            if (step == MineStep.RUNNING) {
-                stopBatchWalking(id, plan);
-                plan.miningStarted = true;
-                plan.mineObservedRunning = true;
-                plan.status = order.description();
-                return;
-            }
-            mining.cancel(id);
-            plan.miningStarted = false;
-            if (step == MineStep.BLOCKED) plan.mineRejectedAt = feet;
         } else if (plan.miningStarted) {
             mining.cancel(id);
             plan.miningStarted = false;
@@ -462,7 +489,7 @@ public final class SchismataOrders {
             boolean hasLiveRoute = plan.pathRequested && (plan.mineRouteTicks <= 8 || navigation.active(id));
             if (hasLiveRoute && !arrived(player, plan.mineGoal)
                     && plan.mineRouteTicks < MAX_STANCE_TICKS && plan.mineStaleTicks < MAX_STANCE_STALE_TICKS) return;
-            stopBatchWalking(id, plan);
+            stopMiningWalk(id, plan);
         }
         if (plan.restartDelay > 0 && --plan.restartDelay > 0) return;
         if (plan.mineTried.size() >= MAX_BATCH_STANCES) {
@@ -471,7 +498,7 @@ public final class SchismataOrders {
         }
         var stance = MiningBatch.stance(id, target, plan.mineTried);
         if (stance == null) {
-            finish(id, plan, "No safe stance for block: " + target.toShortString());
+            finish(id, plan, "No safe stance with a clear mining face: " + target.toShortString());
             return;
         }
         plan.mineTried.add(stance);
@@ -482,7 +509,7 @@ public final class SchismataOrders {
         plan.restartDelay = 4;
     }
 
-    private static void stopBatchWalking(UUID id, Plan plan) {
+    private static void stopMiningWalk(UUID id, Plan plan) {
         if (plan.pathRequested) navigation.stop(id);
         plan.pathRequested = false;
         plan.mineGoal = null;
@@ -543,13 +570,6 @@ public final class SchismataOrders {
         return Math.abs(player.y() - goal.getY()) <= 0.75
                 && Math.abs(player.x() - (goal.getX() + 0.5)) <= 0.56
                 && Math.abs(player.z() - (goal.getZ() + 0.5)) <= 0.56;
-    }
-
-    private static boolean nearBlock(PlayerSnapshot player, BlockPos target) {
-        double dx = player.x() - (target.getX() + 0.5);
-        double dy = player.y() + 1.62 - (target.getY() + 0.5);
-        double dz = player.z() - (target.getZ() + 0.5);
-        return dx * dx + dy * dy + dz * dz < 16.0;
     }
 
     private static BlockPos approach(PlayerSnapshot player, BlockPos block, int attempt) {

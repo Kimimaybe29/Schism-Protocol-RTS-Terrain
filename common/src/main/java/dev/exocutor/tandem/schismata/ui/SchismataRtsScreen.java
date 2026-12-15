@@ -373,7 +373,7 @@ public final class SchismataRtsScreen extends Screen {
         int accepted = 0;
         for (int i = 0; i < units.size(); i++) {
             UUID id = units.get(i).id();
-            if (mine ? SchismataOrders.mine(id, target, dimension, append)
+            if (mine ? tactical.displayLevel() != null && SchismataOrders.mine(id, target, BuiltInRegistries.BLOCK.getKey(tactical.displayLevel().getBlockState(target).getBlock()), dimension, append)
                     : SchismataOrders.move(id, tactical.memberTarget(target, i), dimension, append)) accepted++;
         }
         if (accepted == 0) { say("schismata.notice.refused"); return; }

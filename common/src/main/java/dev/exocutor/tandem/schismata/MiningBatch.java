@@ -1,6 +1,7 @@
 package dev.exocutor.tandem.schismata;
 
 import dev.exocutor.tandem.ChunkResidency;
+import dev.exocutor.tandem.MiningReach;
 import dev.exocutor.tandem.Session;
 import dev.exocutor.tandem.Tandem;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -9,9 +10,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -27,7 +27,7 @@ final class MiningBatch {
     private static final double MAX_ANCHOR_DISTANCE_SQR = 20 * 20;
     private static final double MAX_ACTOR_DISTANCE_SQR = 32 * 32;
 
-    enum TargetState { KNOWN, UNKNOWN, ABSENT, CHANGED, PROTECTED }
+    enum TargetState { KNOWN, UNKNOWN, ABSENT, CHANGED, PROTECTED, UNSUPPORTED_MODE, DENIED }
     private record Ranked(BlockPos pos, double score) {}
 
     private MiningBatch() {}
@@ -64,7 +64,18 @@ final class MiningBatch {
 
     static TargetState targetState(UUID id, BlockPos target, Identifier kind) {
         var s = actor(id);
-        return s == null ? TargetState.UNKNOWN : state(s.level, target, kind);
+        if (s == null) return TargetState.UNKNOWN;
+        if (s.player.isSpectator() || s.player.hasInfiniteMaterials()) return TargetState.UNSUPPORTED_MODE;
+        var state = state(s.level, target, kind);
+        if (state == TargetState.KNOWN && s.gameMode != null
+                && s.player.blockActionRestricted(s.level, target, s.gameMode.getPlayerMode())) return TargetState.DENIED;
+        return state;
+    }
+
+    static Identifier observedType(UUID id, BlockPos target) {
+        var s = actor(id);
+        if (s == null || state(s.level, target, null) != TargetState.KNOWN) return null;
+        return BuiltInRegistries.BLOCK.getKey(s.level.getBlockState(target).getBlock());
     }
 
     static boolean visibleFromActor(UUID id, BlockPos target) {
@@ -85,8 +96,8 @@ final class MiningBatch {
                     var feet = target.offset(dx, dy, dz);
                     if (feet.equals(from) || feet.equals(target) || feet.below().equals(target)
                             || feet.above().equals(target) || tried.contains(feet) || !standable(level, feet)) continue;
-                    // Predict standing eye position rather than using the currently crouching player's height.
-                    var eye = new Vec3(feet.getX()+.5, feet.getY()+1.62, feet.getZ()+.5);
+                    // Predict this player's actual standing dimensions (not a hard-coded eye height).
+                    var eye = new Vec3(feet.getX()+.5, feet.getY()+s.player.getEyeHeight(Pose.STANDING), feet.getZ()+.5);
                     if (!canStrike(s, eye, target)) continue;
                     double score = from.distSqr(feet) + .35 * feet.distSqr(target) + 2 * Math.abs(from.getY()-feet.getY());
                     // Avoid repeatedly trying one blocked route from nearly identical nearby goals.
@@ -108,7 +119,7 @@ final class MiningBatch {
         if (!ChunkResidency.loaded(level, pos)) return TargetState.UNKNOWN;
         var state = level.getBlockState(pos);
         if (state.isAir()) return TargetState.ABSENT;
-        if (!kind.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))) return TargetState.CHANGED;
+        if (kind != null && !kind.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))) return TargetState.CHANGED;
         return state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0
             ? TargetState.PROTECTED : TargetState.KNOWN;
     }
@@ -142,18 +153,7 @@ final class MiningBatch {
     }
 
     private static boolean canStrike(Session s, Vec3 eye, BlockPos target) {
-        if (!ChunkResidency.loaded(s.level, target)
-                || !ChunkResidency.loaded(s.level, BlockPos.containing(eye))) return false;
-        double reach = Math.min(4.5, s.player.blockInteractionRange());
-        if (!Double.isFinite(reach) || reach <= 0) return false;
-        var center = Vec3.atCenterOf(target);
-        var delta = center.subtract(eye);
-        double spanSqr = delta.lengthSqr();
-        if (spanSqr < 1.0e-8 || spanSqr > (reach+.87)*(reach+.87)) return false;
-        var end = eye.add(delta.scale(reach / Math.sqrt(spanSqr)));
-        var hit = s.level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, s.player));
-        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target)
-            && ChunkResidency.coversRay(s.level, eye, hit.getLocation());
+        return MiningReach.find(s.level, s.player, eye, target) != null;
     }
 
     private static Session actor(UUID id) {

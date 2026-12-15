@@ -2,6 +2,8 @@
 
 # Schismata（裂格）＋ Schism Protocol（裂解协议）
 
+**0.1.5：** [普通采矿修复与验证](docs/MINING-HOTFIX-0.1.5.md)
+
 **0.1.4：** [地下定位、剖切、实时小窗和同类方块采矿](docs/RTS-CAVES-0.1.4.md)
 
 **0.1.3：** [远地形、等距风格、地下剖切和快捷键](docs/RTS-TERRAIN-0.1.3.md) · [原版实机验证](docs/VALIDATION-0.1.3.md) · [0.1.2 四人、任务与按种类取样](docs/RTS-TASKS-0.1.2.md)

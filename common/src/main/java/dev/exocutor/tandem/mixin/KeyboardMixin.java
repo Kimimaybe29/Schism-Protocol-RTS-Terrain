@@ -25,12 +25,12 @@ public class KeyboardMixin {
                 && mc.player != null && mc.level != null && mc.gui.overlay() == null
                 && (mc.gui.screen() == null || SchismataRts.isActive())) {
             if (event.hasShiftDown() || mc.hasShiftDown()) {
-                int count = SchismataOrders.clearAllOrders();
+                int count = SchismataOrders.clearAllOrders() + dev.exocutor.tandem.schismata.SchismataBuilding.clearAllOrders();
                 mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.all", count), false);
             } else {
                 Tandem.trackCurrent();
                 var active = Tandem.active();
-                if (active != null && SchismataOrders.clearOrders(active.id)) {
+                if (active != null && (SchismataOrders.clearOrders(active.id) | dev.exocutor.tandem.schismata.SchismataBuilding.clearOrders(active.id))) {
                     mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.current", active.user.getName()), false);
                 } else {
                     mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.none"), false);

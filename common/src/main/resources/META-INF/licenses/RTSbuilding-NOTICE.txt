@@ -1,0 +1,9 @@
+RTSBuilding Range Hiding geometry and ray clipping
+Copyright (C) 2026 JerryLunar / Hcrab.
+Unmodified source from https://github.com/Hcrab/RTSbuilding at f5944faf879ea0ef33f70e1378b1b88bb77f9fbb
+fabric-1.21.1: src/client/java/com/rtsbuilding/rtsbuilding/client/screen/culling/
+RtsCullingBox.java git blob 1b777f359edeaeda9d49b97bb24d23a666eb1614
+RtsCullingRayClipper.java git blob b66dfbdcd7649dfb4444e076b1bbb927d9f020fb
+These two files are LGPL-3.0-only; full text is RTSBuilding-LGPL-3.0.txt.
+Their sources are provided in this repository and at the upstream revision above.
+No RTSBuilding assets, textures, audio, networking or user UI are included.

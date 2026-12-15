@@ -1,0 +1,20 @@
+RTS Building blueprint planning port
+Upstream: Hcrab and contributors, https://github.com/Hcrab/RTSbuilding
+Pinned source: f5944faf879ea0ef33f70e1378b1b88bb77f9fbb (Fabric 1.21.1)
+License for these upstream-derived files: LGPL-3.0-only.
+License text: META-INF/licenses/RTSbuilding-LGPL-3.0.txt.
+
+The upstream subpackage under dev.exocutor.tandem.schismata.blueprint
+retains the source for BlueprintReaders, VanillaStructureNbtReader,
+RtsBlueprint, RtsBlueprintBlock, BlueprintFormat, BlueprintParseException,
+BlueprintMaterialResolver, BlueprintTransform, and BlockPlacementPlanner.
+Schismata modifications adapt these classes to the Minecraft/Fabric 26.3
+API and legacy palette keys, bound input, validate coordinates and states, and limit the
+format facade to single-palette vanilla / RTS Building structure NBT.
+
+This blueprint port did not incorporate RTS Building art, distributed mod
+binaries, client UI, server remote editing, inventory gateway or networking.
+It yields placement data only. No imported file executes edits.
+The modified LGPL code and the application source/build files must
+accompany binary releases in source form or via a corresponding source
+offer, permitting users to rebuild/recombine the combined work.

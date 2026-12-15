@@ -1,5 +1,15 @@
 {
-  "schismata.roster.locate": "定位角色（不接管）",
+  "schismata.blueprint.bad_plan": "无法在这个位置预览该蓝图。",
+  "schismata.blueprint.loaded": "已导入 %s，可在 RTS 预览",
+  "schismata.blueprint.no_target": "请指向已加载且可见的方块",
+  "schismata.blueprint.preview_remove": "拆除：%s 块，旋转 %s°。右键预览，回车派工，V 旋转。",
+  "schismata.blueprint.limit": "没有可用方块，或超出了 %s 块的蓝图限制。",
+  "schismata.blueprint.queued": "已派工 %s，已满足 %s，未分配 %s。",
+  "schismata.blueprint.no_file": "请先导入：/schismblueprint \"文件名.nbt\"",
+  "schismata.blueprint.preview_build": "建造：%s 块，旋转 %s°。右键预览，回车派工，V 旋转。",
+  "schismata.blueprint.read_failed": "无法读取蓝图。进入世界后，选择 schismata/blueprints 目录中的有效 .nbt 文件。",
+  "schismata.blueprint.unsupported": "蓝图含队员暂不能安全复现的方块状态，未下发任务。",
+"schismata.roster.locate": "定位角色（不接管）",
   "schismata.cutaway.lower": "降低剖切高度（PgDn 或 [）",
   "schismata.cutaway.raise": "升高剖切高度（PgUp 或 ]）",
   "schismata.terrain.cave_focus": "地下聚焦：角色 Y=%s，剖切高度 Y=%s",
@@ -67,7 +77,7 @@
   "schismata.clear.all": "已清空 %s 名玩家的任务。",
   "schismata.clear.current": "已清空 %s 的任务。",
   "schismata.clear.none": "当前角色没有任务。",
-  "schismata.cutaway.status": "隐藏 Y=%s 以上 · PgUp/PgDn 调整层高",
+  "schismata.cutaway.status": "剖切 Y=%s；PgUp / PgDn 每次移动 1 格",
   "schismata.cutaway.off": "已关闭地形剖切。",
   "schismata.cutaway.unavailable": "剖切使用原版地形渲染；关闭外部地形渲染模组后再用。"
 }

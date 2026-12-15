@@ -267,8 +267,8 @@ exit $LASTEXITCODE
         foreach($command in @(
             'fill 309 167 -8 337 167 8 minecraft:lime_concrete',
             'fill 309 168 -8 337 184 8 minecraft:air',
-            'fill 309 185 -8 337 185 8 minecraft:red_concrete',
-            'fill 331 168 -5 331 172 5 minecraft:blue_concrete',
+            'fill 309 172 -8 337 173 8 minecraft:red_concrete',
+            'fill 331 168 -5 331 171 5 minecraft:blue_concrete',
             'fill 330 167 -5 330 167 5 minecraft:sea_lantern',
             'tp SchismataTwo 321.5 168 0.5 -90 0',
             'say SCHISM_CAVE_PLACED'
@@ -276,7 +276,7 @@ exit $LASTEXITCODE
         $server.StandardInput.Flush()
         Wait-Until {LogHas $serverLog 'SCHISM_CAVE_PLACED'} 16 'Could not place cave fixture'
         Set-Content -LiteralPath (Join-Path $signals 'cave-placed') -Value 'true'
-        Wait-Until {ClientSignal 'prepare-batch'} 66 'Did not complete cave/layer fixture'
+        Wait-Until {ClientSignal 'prepare-batch'} 150 'Did not complete cave/layer fixture'
         foreach($command in @(
             'fill 17 183 1 38 183 5 minecraft:stone',
             'fill 17 184 1 38 188 5 minecraft:air',
@@ -312,6 +312,33 @@ exit $LASTEXITCODE
         $server.StandardInput.Flush()
         Wait-Until {LogHas $serverLog 'SCHISM_ORDINARY_VERIFIED'} 16 'Server did not confirm the exact single target'
         Set-Content -LiteralPath (Join-Path $signals 'ordinary-verified') -Value 'true'
+        Wait-Until {ClientSignal 'prepare-blueprint'} 25 'Did not reach blueprint fixture'
+        foreach($command in @(
+            'fill 17 183 0 40 183 7 minecraft:stone',
+            'fill 17 184 0 40 189 7 minecraft:air',
+            'setblock 32 184 5 minecraft:gold_block',
+            'item replace entity SchismataOne hotbar.0 with minecraft:cobblestone 4',
+            'tp SchismataOne 20.5 184 3.5 -90 0',
+            'say SCHISM_BLUEPRINT_PLACED'
+        )) {$server.StandardInput.WriteLine($command)}
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_BLUEPRINT_PLACED'} 16 'Could not set up the blueprint fixture'
+        Set-Content -LiteralPath (Join-Path $signals 'blueprint-placed') -Value 'true'
+        Wait-Until {ClientSignal 'verify-blueprint-preview'} 40 'No blueprint preview'
+        $server.StandardInput.WriteLine('execute if block 31 184 3 minecraft:air if block 33 184 3 minecraft:air if block 32 184 5 minecraft:gold_block run say SCHISM_BLUEPRINT_GHOST_VERIFIED')
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_BLUEPRINT_GHOST_VERIFIED'} 16 'Preview unexpectedly changed the world'
+        Set-Content -LiteralPath (Join-Path $signals 'blueprint-preview-verified') -Value 'true'
+        Wait-Until {ClientSignal 'verify-blueprint-built'} 65 'Physical construction did not complete'
+        $server.StandardInput.WriteLine('execute if block 31 184 3 minecraft:cobblestone if block 33 184 3 minecraft:cobblestone if block 32 184 5 minecraft:gold_block run say SCHISM_BLUEPRINT_BUILD_VERIFIED')
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_BLUEPRINT_BUILD_VERIFIED'} 16 'Server did not confirm physical construction'
+        Set-Content -LiteralPath (Join-Path $signals 'blueprint-built-verified') -Value 'true'
+        Wait-Until {ClientSignal 'verify-blueprint-removed'} 58 'Physical dismantling did not complete'
+        $server.StandardInput.WriteLine('execute if block 31 184 3 minecraft:air if block 33 184 3 minecraft:air if block 32 184 5 minecraft:gold_block run say SCHISM_BLUEPRINT_REMOVE_VERIFIED')
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_BLUEPRINT_REMOVE_VERIFIED'} 16 'Server did not confirm exact dismantling'
+        Set-Content -LiteralPath (Join-Path $signals 'blueprint-removed-verified') -Value 'true'
     }
     if($ExtraClientMods | Where-Object { $_ -and (Split-Path -Leaf $_) -match '^(voxy|distanthorizons)' }) {
         Wait-Until {ClientSignal 'prove-lod'} 65 'LOD proof warmup expired'

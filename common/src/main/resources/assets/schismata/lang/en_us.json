@@ -1,5 +1,15 @@
 {
-  "schismata.roster.locate": "Locate player without taking control",
+  "schismata.blueprint.bad_plan": "Could not prepare that blueprint at this location.",
+  "schismata.blueprint.loaded": "Loaded %s for local RTS preview",
+  "schismata.blueprint.no_target": "Point at a visible loaded block",
+  "schismata.blueprint.preview_remove": "Dismantle: %s blocks at %s degrees. Right click previews; Enter assigns; V rotates.",
+  "schismata.blueprint.limit": "Blueprint has no usable blocks or exceeds the %s-block limit.",
+  "schismata.blueprint.queued": "Assigned %s, already satisfied %s, still pending %s.",
+  "schismata.blueprint.no_file": "Import a file first: /schismblueprint \"name.nbt\"",
+  "schismata.blueprint.preview_build": "Build: %s blocks at %s degrees. Right click previews; Enter assigns; V rotates.",
+  "schismata.blueprint.read_failed": "Cannot open that blueprint. Join a world and choose a valid .nbt filename in schismata/blueprints.",
+  "schismata.blueprint.unsupported": "This plan contains a block state workers cannot safely reproduce. Nothing was queued.",
+"schismata.roster.locate": "Locate player without taking control",
   "schismata.cutaway.lower": "Lower cutaway (PgDn or [)",
   "schismata.cutaway.raise": "Raise cutaway (PgUp or ])",
   "schismata.terrain.cave_focus": "Underground focus: player Y=%s, cutaway ceiling Y=%s",
@@ -67,7 +77,7 @@
   "schismata.clear.all": "Cleared tasks for %s player(s).",
   "schismata.clear.current": "Cleared tasks for %s.",
   "schismata.clear.none": "Current player has no tasks.",
-  "schismata.cutaway.status": "Cutaway above Y=%s · Page Up/Down changes the height band",
+  "schismata.cutaway.status": "Cutaway above Y=%s. PgUp / PgDn move one block.",
   "schismata.cutaway.off": "Cutaway off.",
   "schismata.cutaway.unavailable": "Cutaway uses vanilla terrain. Turn off external terrain renderers to use it."
 }

@@ -2,6 +2,8 @@
 
 # Schismata（裂格）＋ Schism Protocol（裂解协议）
 
+**0.1.6：** [蓝图派工、逐格地下剖切、安装与测试](docs/RTSBUILDING-PORT-0.1.6.md)
+
 **0.1.5：** [普通采矿修复与验证](docs/MINING-HOTFIX-0.1.5.md)
 
 **0.1.4：** [地下定位、剖切、实时小窗和同类方块采矿](docs/RTS-CAVES-0.1.4.md)

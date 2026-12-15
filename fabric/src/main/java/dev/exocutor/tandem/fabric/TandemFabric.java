@@ -15,6 +15,21 @@ public final class TandemFabric implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         Tandem.init();
+        net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) ->
+                dispatcher.register(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("schismblueprint")
+                    .then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument("file",
+                            com.mojang.brigadier.arguments.StringArgumentType.string())
+                        .executes(ctx -> {
+                            try {
+                                String name = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "file");
+                                dev.exocutor.tandem.schismata.blueprint.SchismBlueprintSelection.load(ctx.getSource().getClient(), name);
+                                ctx.getSource().sendFeedback(net.minecraft.network.chat.Component.translatable("schismata.blueprint.loaded", name));
+                                return 1;
+                            } catch (Exception e) {
+                                ctx.getSource().sendError(net.minecraft.network.chat.Component.translatable("schismata.blueprint.read_failed"));
+                                return 0;
+                            }
+                        }))));
         var mods = net.fabricmc.loader.api.FabricLoader.getInstance();
         dev.exocutor.tandem.schismata.ui.SchismataRts.setOptionalLodAvailable(
                 mods.isModLoaded("voxy") || mods.isModLoaded("distanthorizons"));

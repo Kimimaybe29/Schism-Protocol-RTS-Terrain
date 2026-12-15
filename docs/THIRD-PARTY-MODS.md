@@ -1,6 +1,6 @@
 # 第三方模组与源码复用
 
-适用版本：Schismata **0.1.5 / Minecraft Java 26.3 / Fabric**。在这里记录实际依赖、源码出处、可选集成，以及尚未随版本发布的试验；不要把参考项目列为安装依赖。
+适用版本：Schismata **0.1.6 / Minecraft Java 26.3 / Fabric**。在这里记录实际依赖、源码出处、可选集成，以及尚未随版本发布的试验；不要把参考项目列为安装依赖。
 
 ## 当前版本实际使用
 
@@ -9,6 +9,7 @@
 | [Tandem · Exocutor](https://www.curseforge.com/minecraft/mc-mods/tandem-mod) | 原版 0.2.1，基线 `a8832a8`；[MIT](../LICENSE) | 多会话客户端和切换的源码基础，已纳入本项目 JAR。保留 `tandem` 模组 ID，**不要另装原版 Tandem**。 |
 | [Fabric API](https://github.com/FabricMC/fabric-api) | `0.166.2+26.3`，Fabric Loader `0.20.1` | 客户端必需依赖；请单独安装官方 Fabric API。 |
 | [Baritone](https://github.com/cabaletta/baritone/releases/tag/v1.20.0) | 上游 `25111daedf1d59e6a8dfb5a3e61885cdb8d953df`，Schismata fork `69d21ac293668b8222a2e30856decc3fc845a139` | 队员寻路。发布包提供独立的 `baritone-schismata-fabric.jar` 和对应源码，**不要另装普通 Baritone**。[构建和许可说明](../baritone-fork/README.md)。 |
+| [RTS Building](https://github.com/Hcrab/RTSbuilding/tree/f5944faf879ea0ef33f70e1378b1b88bb77f9fbb) | Fabric 1.21.1 上游 `f5944faf879ea0ef33f70e1378b1b88bb77f9fbb` | 已移植原版 NBT 读图、旋转、材料/放置规划及 Range Hiding 的区域、射线逻辑；嵌入 Schismata JAR，**不用额外装 RTS Building**。相关源码及两份归属说明为 LGPL-3.0-only；未使用上游远程改方块执行器、材质或音频。 [26.3 移植说明](RTSBUILDING-PORT-0.1.6.md)。 |
 
 ## 可选集成
 
@@ -25,7 +26,8 @@
 | [Selective Rendering](https://github.com/wlm3201/selective-rendering) | 参考 `1.0.3` 的遮挡操作；不调用、不复制其代码或资源、不打包。 |
 | [Voxy](https://modrinth.com/mod/voxy/version/5tsTC1sY) + [Sodium](https://modrinth.com/mod/sodium/version/WpLMZKBh) | 测过 `0.2.21-beta` + `0.9.4`，有渲染/退出问题，不属于支持配置，不随包分发。 |
 | [Distant Horizons](https://gitlab.com/distant-horizons-team/distant-horizons) | 仅识别为可选 LOD 环境，未通过兼容验收，不随包分发。 |
-| [RTS Building](https://github.com/Hcrab/RTSbuilding) | 本地 fork 基于 Fabric 1.21.1 的 `f5944faf879ea0ef33f70e1378b1b88bb77f9fbb`，另参考 NeoForge 26.1.2 的 `3ab8139b37d0a05ec5bdd0908344fefac8044ea0`。原规划入口改造已编译；其 Range Hiding 射线已在 26.3 单独验证。**未接入 0.1.5**，未随包分发源码或资源。原代码为 LGPL-3.0-only，原作者材质和音频是单独许可，不能用代码许可代替资源许可。 |
+
+独立 RTS Building fork 仍是 1.21.1 的计划入口试验；没有当作 26.3 可安装的完整模组发布。
 
 ## 新功能默认流程
 

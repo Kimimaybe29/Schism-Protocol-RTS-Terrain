@@ -6,6 +6,10 @@ import dev.exocutor.tandem.Tandem;
 import dev.exocutor.tandem.api.SchismRuntime;
 import dev.exocutor.tandem.api.SchismRuntime.PlayerSnapshot;
 import dev.exocutor.tandem.schismata.SchismataOrders;
+import dev.exocutor.tandem.schismata.SchismataBuilding;
+import dev.exocutor.tandem.schismata.SchismWorkPlans;
+import dev.exocutor.tandem.schismata.blueprint.BlueprintBridge;
+import dev.exocutor.tandem.schismata.blueprint.SchismBlueprintSelection;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.HashSet;
@@ -34,6 +38,11 @@ public final class SchismataRtsScreen extends Screen {
     private final Set<Integer> keys = new HashSet<>();
     private List<PlayerSnapshot> roster = List.of();
     private boolean uiMade, mine, attack;
+    private enum BlueprintMode { OFF, BUILD, REMOVE }
+    private BlueprintMode blueprintMode = BlueprintMode.OFF;
+    private List<SchismWorkPlans.Job> blueprintJobs = List.of();
+    private int blueprintTurns;
+    private BlockPos blueprintAnchor;
     private int first;
     private UUID lastRosterClick;
     private long lastRosterTap;
@@ -119,8 +128,26 @@ public final class SchismataRtsScreen extends Screen {
             return true;
         }
         switch (e.key()) {
-            case InputConstants.KEY_M -> { mine = !mine; attack = false; return true; }
-            case InputConstants.KEY_T -> { attack = !attack; mine = false; return true; }
+            case InputConstants.KEY_B -> { selectBlueprintMode(BlueprintMode.BUILD); return true; }
+            case InputConstants.KEY_N -> { selectBlueprintMode(BlueprintMode.REMOVE); return true; }
+            case InputConstants.KEY_V -> {
+                if (blueprintMode == BlueprintMode.OFF) return super.keyPressed(e);
+                blueprintTurns = (blueprintTurns + 1) & 3;
+                if (blueprintAnchor != null) stageBlueprint(blueprintAnchor);
+                return true;
+            }
+            case InputConstants.KEY_RETURN -> {
+                if (blueprintMode == BlueprintMode.OFF || blueprintJobs.isEmpty()) return super.keyPressed(e);
+                confirmBlueprint();
+                return true;
+            }
+            case InputConstants.KEY_BACKSPACE -> {
+                if (blueprintMode == BlueprintMode.OFF) return super.keyPressed(e);
+                clearBlueprint();
+                return true;
+            }
+            case InputConstants.KEY_M -> { selectBlueprintMode(BlueprintMode.OFF); mine = !mine; attack = false; return true; }
+            case InputConstants.KEY_T -> { selectBlueprintMode(BlueprintMode.OFF); attack = !attack; mine = false; return true; }
             case InputConstants.KEY_X -> { stop(); return true; }
             case InputConstants.KEY_P -> { pin(); return true; }
             case InputConstants.KEY_HOME -> { tactical.recenter(); return true; }
@@ -221,6 +248,10 @@ public final class SchismataRtsScreen extends Screen {
         return frame.source() != null && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source());
     }
 
+    public SchismPictureInPicture.Tile previewTile(UUID id) {
+        return RtsOverlay.previewTiles(this).stream().filter(tile -> id.equals(tile.preview().id())).findFirst().orElse(null);
+    }
+
     public UUID previewTakeControlAt(double x, double y) { return RtsOverlay.takeControlAt(this, x, y); }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
@@ -237,6 +268,7 @@ public final class SchismataRtsScreen extends Screen {
                 return true;
             }
             if (x <= panel() && y >= 30 && y < 48) {
+                selectBlueprintMode(BlueprintMode.OFF);
                 if (x < panel()/4.0) { mine = false; attack = false; }
                 else if (x < panel()/2.0) { mine = true; attack = false; }
                 else if (x < panel()*3.0/4) { mine = false; attack = true; }
@@ -271,7 +303,16 @@ public final class SchismataRtsScreen extends Screen {
         } else if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
             var unit = rowAt(x,y);
             if (unit != null) { pin(unit); return true; }
-            if (canvas(x,y)) { issue(x, y, event.hasShiftDown() || owner.hasShiftDown(), event.hasControlDownWithQuirk() || owner.hasControlDown()); return true; }
+            if (canvas(x,y)) {
+                if (blueprintMode == BlueprintMode.OFF)
+                    issue(x, y, event.hasShiftDown() || owner.hasShiftDown(), event.hasControlDownWithQuirk() || owner.hasControlDown());
+                else {
+                    var target = blueprintTarget(x,y);
+                    if (target != null) stageBlueprint(target);
+                    else say("schismata.blueprint.no_target");
+                }
+                return true;
+            }
         }
         return event.button() == InputConstants.MOUSE_BUTTON_MIDDLE && canvas(x,y);
     }
@@ -338,6 +379,74 @@ public final class SchismataRtsScreen extends Screen {
                 .limit(MAX_TARGETS).toList();
     }
 
+    public int stagedBlueprintSize() { return blueprintJobs.size(); }
+    List<SchismWorkPlans.Job> stagedBlueprint() { return blueprintJobs; }
+    boolean blueprintRemoval() { return blueprintMode == BlueprintMode.REMOVE; }
+
+    Component blueprintHint() {
+        if (blueprintMode == BlueprintMode.OFF) return null;
+        return Component.translatable(
+                blueprintRemoval() ? "schismata.blueprint.preview_remove" : "schismata.blueprint.preview_build",
+                blueprintJobs.size(),blueprintTurns * 90);
+    }
+
+    private void selectBlueprintMode(BlueprintMode mode) {
+        if (mode != BlueprintMode.OFF && SchismBlueprintSelection.current() == null) {
+            say("schismata.blueprint.no_file");
+            return;
+        }
+        if (blueprintMode == mode) mode = BlueprintMode.OFF;
+        clearBlueprint();
+        blueprintMode = mode;
+        if (mode != BlueprintMode.OFF) mine = attack = false;
+    }
+
+    public BlockPos blueprintTarget(double x, double y) {
+        if (blueprintMode == BlueprintMode.OFF || !canvas(x,y)) return null;
+        var hit = tactical.point(x,y,width,height,true);
+        if (hit == null) return null;
+        return blueprintRemoval() ? hit.getBlockPos() : hit.getBlockPos().relative(hit.getDirection());
+    }
+
+    private void stageBlueprint(BlockPos anchor) {
+        clearBlueprint();
+        var selected = SchismBlueprintSelection.current();
+        if (selected == null) { say("schismata.blueprint.no_file"); return; }
+        try {
+            var layout = BlueprintBridge.plan(selected,anchor,blueprintTurns).placements();
+            if (layout.isEmpty() || layout.size() > SchismWorkPlans.MAX_PLAN) {
+                say("schismata.blueprint.limit",SchismWorkPlans.MAX_PLAN); return;
+            }
+            var draft = new ArrayList<SchismWorkPlans.Job>();
+            for (var placement : layout) {
+                var state = placement.state();
+                if (!placement.supported() || !blueprintRemoval() && !state.equals(state.getBlock().defaultBlockState())) {
+                    say("schismata.blueprint.unsupported");
+                    return;
+                }
+                draft.add(new SchismWorkPlans.Job(placement.target(),
+                        BuiltInRegistries.BLOCK.getKey(state.getBlock())));
+            }
+            blueprintAnchor = anchor;
+            blueprintJobs = List.copyOf(draft);
+        } catch (RuntimeException invalid) {
+            say("schismata.blueprint.bad_plan");
+        }
+    }
+
+    private void confirmBlueprint() {
+        var workers = commanded().stream().map(PlayerSnapshot::id).toList();
+        if (workers.isEmpty()) { say("schismata.notice.select"); return; }
+        var result = SchismWorkPlans.dispatch(blueprintJobs,workers,blueprintRemoval());
+        blueprintJobs = result.unassigned();
+        say("schismata.blueprint.queued",result.queued(),result.alreadySatisfied(),blueprintJobs.size());
+    }
+
+    private void clearBlueprint() {
+        blueprintJobs = List.of();
+        blueprintAnchor = null;
+    }
+
     private void issue(double x, double y, boolean append, boolean byType) {
         var units = commanded();
         if (units.isEmpty()) { say("schismata.notice.select"); return; }
@@ -389,7 +498,10 @@ public final class SchismataRtsScreen extends Screen {
 
     private void stop() {
         if (chosen.isEmpty()) { say("schismata.notice.select"); return; }
-        for (var id : chosen) SchismataOrders.stop(id);
+        for (var id : chosen) {
+            SchismataOrders.stop(id);
+            SchismataBuilding.clearOrders(id);
+        }
         mark = null;
         say("schismata.notice.stopped", chosen.size());
     }

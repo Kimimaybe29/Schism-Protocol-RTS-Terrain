@@ -50,8 +50,6 @@ public final class SchismBorrowedView {
     private static long retryAfter;
     private static Camera overridingCamera;
     private static SchismataRts.CameraPose overridingPose;
-    private static ScopedCutaway renderCutaway;
-    private static long omittedSectionDraws;
 
     private SchismBorrowedView() {}
 
@@ -60,21 +58,15 @@ public final class SchismBorrowedView {
         return camera == overridingCamera ? overridingPose : null;
     }
 
-    /** Only the actively borrowed renderer can see this short-lived draw mask. */
-    public static SchismataRts.Cutaway cutawayFor(LevelRenderer renderer) {
-        return renderCutaway != null && renderCutaway.renderer == renderer ? renderCutaway.mask : null;
-    }
-
-    /** Diagnostic only: section candidates actually omitted from terrain draw groups. */
+    /** Legacy diagnostic accessor retained for smoke consumers; fine-grain cuts tag mesh jobs, not whole draw omissions. */
     public static long omittedSectionDraws() {
-        return omittedSectionDraws;
+        return SchismRangeRender.maskedRegions();
     }
 
-    public static void recordSectionOmissions(int count) {
-        omittedSectionDraws += count;
+    public static boolean isRangeDisplayed(Session source, SchismataRts.Cutaway requested) {
+        Frame f = displayedFrame(source);
+        return f != null && f.range != null && f.range.mask().request().equals(requested);
     }
-
-    private record ScopedCutaway(LevelRenderer renderer, SchismataRts.Cutaway mask) {}
 
     /** True only once this source's validated frame was composed under the actual RTS HUD. */
     public static boolean isDisplayed(Session source) {
@@ -92,7 +84,8 @@ public final class SchismBorrowedView {
     }
 
     public record Frame(Session source, ClientLevel level, Vec3 cameraPosition, Vec3 forward,
-                        Matrix4fc viewProjection, double rayRange, int width, int height) {}
+                        Matrix4fc viewProjection, double rayRange, int width, int height,
+                        SchismRangeRender.PresentedRange range) {}
 
     private record Stamp(Session controller, Session source, ClientLevel level, LocalPlayer player) {
         boolean matches(Session expected) {
@@ -115,6 +108,7 @@ public final class SchismBorrowedView {
             failedSource = null;
             if (scratch != null) scratch.destroyBuffers();
             if (pass != null) pass.close();
+            SchismRangeRender.close();
             scratch = null;
             pass = null;
             return;
@@ -124,10 +118,16 @@ public final class SchismBorrowedView {
         var controller = Tandem.active();
         var source = request.source();
         emptyFocus = source == null;
-        if (controller == null || source == null || !Tandem.sameWorld(controller, source)) return;
+        var cut = request.cutaway();
+        if (controller == null || source == null || !Tandem.sameWorld(controller, source)) {
+            SchismRangeRender.close();
+            return;
+        }
 
         var stamp = new Stamp(controller, source, source.level, source.player);
-        if (source == controller) {
+        if (cut == null) SchismRangeRender.close();
+        if (cut != null && !SchismataRts.supportsNativeCutaway()) return;
+        if (source == controller && cut == null) {
             // Normal renderer stays intact here, including any installed terrain render extensions.
             pending = stamp;
             return;
@@ -147,8 +147,23 @@ public final class SchismBorrowedView {
             }
             if (pass == null) pass = new Pass(renderer, mc);
             var foregroundLevel = mc.level;
-            Tandem.inSession(source, () -> prepared = pass.draw(renderer, delta, mc, main,
-                    stamp, foregroundLevel, request.pose(), request.cutaway()));
+            Tandem.inSession(source, () -> {
+                var range = cut == null ? null : SchismRangeRender.acquire(mc, source, cut);
+                if (range == null) {
+                    prepared = pass.draw(renderer, delta, mc, main, stamp, foregroundLevel, request.pose(), source.render, null);
+                    return;
+                }
+                try {
+                    range.context.bind(mc);
+                    if (!range.initialized) {
+                        range.context.extractor.setLevel(stamp.level);
+                        range.initialized = true;
+                    }
+                    prepared = pass.draw(renderer, delta, mc, main, stamp, foregroundLevel, request.pose(), range.context, range);
+                } finally {
+                    source.render.bind(mc);
+                }
+            });
             if (prepared != null && stamp.matches(source)) pending = stamp;
         } catch (RuntimeException failure) {
             prepared = null;
@@ -167,7 +182,7 @@ public final class SchismBorrowedView {
 
         var main = renderer.mainRenderTarget();
         if (pending != null && pending.matches(pending.source)) {
-            if (pending.source == pending.controller) {
+            if (pending.source == pending.controller && prepared == null) {
                 presented = pending;
                 return;
             }
@@ -196,7 +211,6 @@ public final class SchismBorrowedView {
     public static void close() {
         tacticalFrame = false;
         emptyFocus = false;
-        renderCutaway = null;
         pending = null;
         prepared = null;
         presented = null;
@@ -204,6 +218,7 @@ public final class SchismBorrowedView {
         failedSource = null;
         if (scratch != null) scratch.destroyBuffers();
         if (pass != null) pass.close();
+        SchismRangeRender.close();
         scratch = null;
         pass = null;
     }
@@ -223,12 +238,13 @@ public final class SchismBorrowedView {
         }
 
         Frame draw(GameRenderer renderer, DeltaTracker delta, Minecraft mc, RenderTarget main,
-                   Stamp stamp, ClientLevel foregroundLevel, SchismataRts.CameraPose pose, SchismataRts.Cutaway cutaway) {
+                   Stamp stamp, ClientLevel foregroundLevel, SchismataRts.CameraPose pose,
+                   RenderContext context, SchismRangeRender.Variant range) {
             var source = stamp.source;
             if (mc.level != stamp.level || mc.player != stamp.player
-                    || mc.levelRenderer != source.render.renderer || mc.levelExtractor != source.render.extractor)
-                throw new IllegalStateException("tactical borrow did not bind the source render context");
-            source.render.resize(mc);
+                    || mc.levelRenderer != context.renderer || mc.levelExtractor != context.extractor)
+                throw new IllegalStateException("tactical borrow did not bind the requested render context");
+            context.resize(mc);
 
             var access = (SchismPipRendererAccess) renderer;
             var originalTextures = Attachments.of(main);
@@ -251,13 +267,18 @@ public final class SchismBorrowedView {
                 if (!camera.isDetached() || camera.position().distanceToSqr(pose.position()) > 1e-8)
                     throw new IllegalStateException("tactical camera override did not apply");
 
-                var state = source.render.state;
-                var cameraState = state.cameraRenderState;
+                var state = context.state;
+                // Async native section work retains this camera sample; don't hand it a state
+                // that the following ordinary/PiP extraction will overwrite.
+                var cameraState = new net.minecraft.client.renderer.state.level.CameraRenderState();
+                state.cameraRenderState = cameraState;
                 camera.extractRenderState(cameraState, delta);
                 cameraState.isFirstPerson = false;
+                if (range != null) cameraState.smartCull = false;
                 cameraState.fogType = camera.getFluidInCamera();
                 int renderDistance = mc.options.getEffectiveRenderDistance();
                 cameraState.fogData = fog.setupFog(camera, renderDistance, delta, 0f, stamp.level);
+                try (var rangeScope = range == null ? null : range.scope(camera)) {
                 try (var collection = mc.levelExtractor.collectPerFrameMainThreadGizmos()) {
                     mc.levelExtractor.extract(delta, camera, delta.getGameTimeDeltaPartialTick(false));
                 }
@@ -272,22 +293,22 @@ public final class SchismBorrowedView {
                         options.menuBackgroundBlurriness, cameraState.pos, options.textureFiltering == TextureFilteringMethod.RGSS);
                 RenderSystem.setProjectionMatrix(projection.getBuffer(cameraState.projectionMatrix), ProjectionType.PERSPECTIVE);
                 fog.updateBuffer(cameraState.fogData);
-                var previousCutaway = renderCutaway;
-                renderCutaway = cutaway == null ? null : new ScopedCutaway(mc.levelRenderer, cutaway);
                 try (var collection = mc.levelRenderer.collectPerFrameRenderThreadGizmos()) {
                     mc.levelRenderer.render(pool, false, cameraState, fog.getBuffer(FogRenderer.FogMode.WORLD),
                             cameraState.fogData.color, true, false);
-                } finally {
-                    renderCutaway = previousCutaway;
                 }
                 mc.levelRenderer.endFrame();
                 fog.endFrame();
                 pool.endFrame();
 
+                var presentation = rangeScope == null ? null : rangeScope.presentation();
+                // Do not publish a hit or even this texture while the exact-generation mesh warms.
+                if (range != null && presentation == null) return null;
                 var forward = camera.forwardVector();
                 return new Frame(source, stamp.level, camera.position(), new Vec3(forward.x(), forward.y(), forward.z()),
                         camera.getViewRotationProjectionMatrix(new Matrix4f()),
-                        Math.clamp(renderDistance * 16.0, 48, 160), main.width, main.height);
+                        Math.clamp(renderDistance * 16.0, 48, 160), main.width, main.height, presentation);
+                }
             } finally {
                 overridingCamera = null;
                 overridingPose = null;

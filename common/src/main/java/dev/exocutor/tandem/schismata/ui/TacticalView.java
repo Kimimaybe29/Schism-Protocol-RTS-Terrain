@@ -2,6 +2,8 @@ package dev.exocutor.tandem.schismata.ui;
 
 import dev.exocutor.tandem.ChunkResidency;
 import dev.exocutor.tandem.SchismBorrowedView;
+import dev.exocutor.tandem.SchismRangeRender;
+import com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingRayClipper;
 import dev.exocutor.tandem.Tandem;
 import dev.exocutor.tandem.schismata.TacticalTerrain;
 import net.minecraft.client.Minecraft;
@@ -54,7 +56,7 @@ final class TacticalView {
         var terrain = source();
         if (SchismataRts.supportsNativeCutaway() && terrain != null && isBelowRoof(terrain.level(), x, y, z)) {
             automaticCave = true;
-            // Keep the actor's entire body in the visible section, including at a section seam.
+            // Keep the actor's whole height, not the whole section that also contains the roof.
             cutCeiling = ceilingFor(y + 1.8);
         } else if (cutCeiling != null) {
             cutCeiling = ceilingFor(y);
@@ -66,15 +68,16 @@ final class TacticalView {
     boolean isometric() { return isometric; }
 
     private static int ceilingFor(double y) {
-        return 16 * (Math.floorDiv(Mth.floor(y), 16) + 1);
+        return Mth.floor(y) + 1;
     }
 
     private static boolean isBelowRoof(ClientLevel level, double x, double y, double z) {
         var feet = BlockPos.containing(x, y, z);
-        if (!ChunkResidency.loaded(level, feet)
-                || level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, feet.getX(), feet.getZ()) - y < 6) return false;
-        // A low Y under open sky, water or a treetop is not an indoor/underground focus.
-        for (int dy = 2; dy <= 64; dy++) {
+        if (!ChunkResidency.loaded(level, feet)) return false;
+        int surface = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, feet.getX(), feet.getZ());
+        if (surface < feet.getY() + 3) return false;
+        // A two-block-high room can have its floor and roof in the very same section.
+        for (int dy = 2; dy < Math.min(65, surface - feet.getY()); dy++) {
             var p = feet.above(dy);
             if (level.getBlockState(p).isSolidRender()) return true;
         }
@@ -86,7 +89,7 @@ final class TacticalView {
 
     void toggleCutaway() {
         automaticCave = false;
-        cutCeiling = cutCeiling == null ? ceilingFor(focusPlayerY) : null;
+        cutCeiling = cutCeiling == null ? ceilingFor(focusPlayerY + 1.8) : null;
     }
 
     boolean changeCutaway(int direction) {
@@ -95,8 +98,8 @@ final class TacticalView {
         var level = terrain.level();
         int minimum = ceilingFor(level.getMinY());
         int maximum = ceilingFor(level.getMaxY());
-        int base = cutCeiling != null ? cutCeiling : ceilingFor(focusPlayerY);
-        cutCeiling = Math.clamp(base + 16 * direction, minimum, maximum);
+        int base = cutCeiling != null ? cutCeiling : ceilingFor(focusPlayerY + 1.8);
+        cutCeiling = Math.clamp(base + direction, minimum, maximum);
         return true;
     }
 
@@ -132,7 +135,11 @@ final class TacticalView {
 
     ClientLevel displayLevel() {
         var s = source();
-        return s != null && SchismBorrowedView.isDisplayed(s.session()) ? s.level() : null;
+        if (s == null) return null;
+        var cut = cutaway();
+        boolean visible = cut == null ? SchismBorrowedView.isDisplayed(s.session())
+                : SchismBorrowedView.isRangeDisplayed(s.session(), cut);
+        return visible ? s.level() : null;
     }
 
     SchismataRts.CameraPose pose(TacticalTerrain.Source source) {
@@ -170,9 +177,10 @@ final class TacticalView {
 
         var s = source();
         if (s == null || !ChunkResidency.loaded(s.level(), BlockPos.containing(world))) return null;
-        if (s.session() != Tandem.active()) {
+        var requested = cutaway();
+        if (s.session() != Tandem.active() || requested != null) {
             var view = SchismBorrowedView.projectionFor(s.session());
-            if (view == null || view.level() != s.level()) return null;
+            if (view == null || view.level() != s.level() || !matchesRange(view, requested)) return null;
             var relative = world.subtract(view.cameraPosition());
             if (relative.dot(view.forward()) <= 0) return null;
             var ndc = view.viewProjection().transformProject(new org.joml.Vector3f(
@@ -191,27 +199,32 @@ final class TacticalView {
         return new Vec3((result.x + 1) * width / 2, (1 - result.y) * height / 2, result.z);
     }
 
-    private record Ray(TacticalTerrain.Source source, Vec3 from, Vec3 to) {}
+    private record Ray(TacticalTerrain.Source source, Vec3 from, Vec3 to, SchismRangeRender.PresentedRange range) {}
 
     BlockHitResult point(double x, double y, int width, int height, boolean mine) {
-        Ray ray = visibleRay(screenRay(x, y, width, height));
+        Ray ray = screenRay(x, y, width, height);
         if (ray == null) return null;
-        var hit = clip(ray, mine ? ClipContext.Block.OUTLINE : ClipContext.Block.COLLIDER);
+        var hit = clipVisible(ray, mine ? ClipContext.Block.OUTLINE : ClipContext.Block.COLLIDER);
+        if (hit == null) return null;
         BlockPos pos = hit.getBlockPos();
         return hit.getType() == HitResult.Type.BLOCK && ChunkResidency.loaded(ray.source.level(), pos)
                 && TacticalTerrain.hasRayCoverage(ray.source, ray.from, hit.getLocation()) ? hit : null;
     }
 
     net.minecraft.world.entity.Mob pointedMob(double x, double y, int width, int height) {
-        Ray ray = visibleRay(screenRay(x, y, width, height));
+        Ray ray = screenRay(x, y, width, height);
         if (ray == null) return null;
-        var block = clip(ray, ClipContext.Block.COLLIDER);
-        Vec3 stop = block.getType() == HitResult.Type.BLOCK ? block.getLocation() : ray.to;
+        var block = clipVisible(ray, ClipContext.Block.COLLIDER);
+        // For a clipped view no proven retained blocker means no approved behind-roof entity ray.
+        if (block == null && ray.range != null) return null;
+        Vec3 stop = block != null && block.getType() == HitResult.Type.BLOCK ? block.getLocation() : ray.to;
         var box = new net.minecraft.world.phys.AABB(ray.from, stop).inflate(0.5);
         double closest = ray.from.distanceToSqr(stop);
         net.minecraft.world.entity.Mob candidate = null;
         for (var mob : ray.source.level().getEntitiesOfClass(net.minecraft.world.entity.Mob.class, box,
                 dev.exocutor.tandem.api.SchismRuntime::isAttackableMob)) {
+            if (ray.range != null && (ray.range.mask().shouldCull(mob.blockPosition())
+                    || !ray.range.drew(mob.blockPosition()))) continue;
             var contact = mob.getBoundingBox().inflate(0.10).clip(ray.from, stop);
             if (contact.isEmpty()) continue;
             double distance = ray.from.distanceToSqr(contact.get());
@@ -223,25 +236,27 @@ final class TacticalView {
         return candidate;
     }
 
-    /**
-     * Pick in the visible layer without changing collision. Only skip the locally cut ceiling
-     * when the exact original first hit and the slice entry are in the same cut footprint.
-     */
-    private Ray visibleRay(Ray ray) {
-        if (ray == null || cutCeiling == null) return ray;
-        var cut = cutaway();
-        var first = clip(ray, ClipContext.Block.COLLIDER);
-        if (first.getType() != HitResult.Type.BLOCK || !cut.hidesBlock(first.getBlockPos())) return ray;
-        if (ray.from.y <= cut.ceilingY() || ray.to.y >= cut.ceilingY()
-                || !TacticalTerrain.hasRayCoverage(ray.source, ray.from, first.getLocation())) return null;
-        double t = (cut.ceilingY() - 0.01 - ray.from.y) / (ray.to.y - ray.from.y);
-        Vec3 entry = ray.from.lerp(ray.to,t);
-        if (!cut.containsColumn(BlockPos.containing(entry))) return null;
-        return new Ray(ray.source,entry,ray.to);
+    private static boolean matchesRange(SchismBorrowedView.Frame view, SchismataRts.Cutaway requested) {
+        return requested == null ? view.range() == null
+                : view.range() != null && view.range().mask().request().equals(requested);
     }
 
-    private BlockHitResult clip(Ray ray, ClipContext.Block mode) {
-        return ray.source.level().clip(new ClipContext(ray.from, ray.to, mode, ClipContext.Fluid.NONE, ray.source.session().player));
+    private BlockHitResult clipVisible(Ray ray, ClipContext.Block mode) {
+        var source = ray.source;
+        if (ray.range == null) return clip(source, ray.from, ray.to, mode);
+        Vec3 direction = ray.to.subtract(ray.from);
+        var result = RtsCullingRayClipper.clip(ray.from, direction, direction.length(), (start, end) -> {
+            // The upstream loop may skip rendered cut blocks, not missing real chunks.
+            if (!TacticalTerrain.hasRayCoverage(source, ray.from, start)) return null;
+            var next = clip(source, start, end, mode);
+            return next.getType() == HitResult.Type.BLOCK
+                    && TacticalTerrain.hasRayCoverage(source, ray.from, next.getLocation()) ? next : null;
+        }, ray.range.mask());
+        return result != null && ray.range.drew(result.getBlockPos()) ? result : null;
+    }
+
+    private BlockHitResult clip(TacticalTerrain.Source source, Vec3 start, Vec3 end, ClipContext.Block mode) {
+        return source.level().clip(new ClipContext(start, end, mode, ClipContext.Fluid.NONE, source.session().player));
     }
 
     private Ray screenRay(double x, double y, int width, int height) {
@@ -252,10 +267,13 @@ final class TacticalView {
         Vec3 origin;
         double range;
         Matrix4f inverse;
-        if (source.session() != Tandem.active()) {
+        SchismRangeRender.PresentedRange rangeView = null;
+        var requested = cutaway();
+        if (source.session() != Tandem.active() || requested != null) {
             var view = SchismBorrowedView.displayedFrame(source.session());
-            if (view == null || view.level() != source.level()
+            if (view == null || view.level() != source.level() || !matchesRange(view, requested)
                     || client.getWindow().getWidth() != view.width() || client.getWindow().getHeight() != view.height()) return null;
+            rangeView = view.range();
             origin = view.cameraPosition();
             range = view.rayRange();
             inverse = new Matrix4f(view.viewProjection()).invert();
@@ -270,7 +288,7 @@ final class TacticalView {
         if (!Float.isFinite(point.w) || Math.abs(point.w) < 1e-6f) return null;
         Vec3 ray = new Vec3(point.x/point.w, point.y/point.w, point.z/point.w).normalize();
         if (!Double.isFinite(ray.x) || ray.lengthSqr() < .5 || ray.y >= -.015) return null;
-        return new Ray(source, origin, origin.add(ray.scale(range)));
+        return new Ray(source, origin, origin.add(ray.scale(range)), rangeView);
     }
 
     BlockPos movementTarget(BlockHitResult hit) {

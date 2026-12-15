@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 final class RtsOverlay {
     private static final int GOLD = 0xffe5c47c, BEIGE = 0xffeee6d1, TEAL = 0xff76d8bf, DIM = 0xff96a69f,
             EDGE = 0xff40504b, DARK = 0xec141e1b, LIGHT = 0xac32433c;
-    private static List<SchismPictureInPicture.Tile> previewTiles(SchismataRtsScreen s) {
+    static List<SchismPictureInPicture.Tile> previewTiles(SchismataRtsScreen s) {
         int worldWidth = s.w() - s.panel() - 12;
         int y = SchismataRtsScreen.HEADER + 5;
         return SchismPictureInPicture.tiles(true, s.w() - 6, y,
@@ -84,6 +84,19 @@ final class RtsOverlay {
             g.fill(x-f.width(label)/2-3,y-19,x+(f.width(label)+1)/2+3,y-8,DARK);
             g.centeredText(f,label,x,y-18,color);
         }
+        for (var job : s.stagedBlueprint()) {
+            var point = s.project(Vec3.atCenterOf(job.pos()));
+            if (point == null || !s.canvas(point.x,point.y)) continue;
+            int x=(int)point.x, y=(int)point.y;
+            int ink = s.blueprintRemoval() ? 0xFFFF947B : TEAL;
+            g.fill(x-5,y-5,x+6,y+6,s.blueprintRemoval() ? 0x66FF6040 : 0x6666E0C3);
+            g.outline(x-6,y-6,13,13,ink);
+            if (s.blueprintRemoval()) g.fill(x-4,y,x+5,y+1,ink);
+            else {
+                g.fill(x-4,y,x+5,y+1,ink);
+                g.fill(x,y-4,x+1,y+5,ink);
+            }
+        }
         if (s.markedBlock() != null) {
             var world = Vec3.atCenterOf(s.markedBlock()).add(0,.45,0);
             var pt = s.project(world);
@@ -136,7 +149,8 @@ final class RtsOverlay {
             if (pinned) g.text(f,"◆",panel-34,y+2,GOLD);
             String state = !u.ready() ? Component.translatable("schismata.unit.offline").getString()
                     : !inWorld ? Component.translatable("schismata.unit.other_world").getString()
-                    : SchismataOrders.status(u.id());
+                    : dev.exocutor.tandem.schismata.SchismataBuilding.hasOrders(u.id())
+                    ? dev.exocutor.tandem.schismata.SchismataBuilding.status(u.id()) : SchismataOrders.status(u.id());
             if (state == null || state.isBlank()) state=Component.translatable(active ? "schismata.unit.current" : "schismata.unit.idle").getString();
             g.text(f,f.plainSubstrByWidth(state,panel-34),8,y+12,color);
             if (u.ready() && inWorld) {
@@ -157,6 +171,7 @@ final class RtsOverlay {
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h,DARK);
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h-SchismataRtsScreen.FOOTER+1,EDGE);
         Component notice = s.notice();
+        if (notice == null) notice = s.blueprintHint();
         if (notice == null) {
             var hit = !s.attackMode() && !s.marquee() && s.canvas(mouseX,mouseY) ? s.pointedBlock(mouseX,mouseY) : null;
             Component hint = s.terrainHint();

@@ -18,7 +18,7 @@ public final class SchismNavigation {
     private static final Map<UUID, Running> RUNNING = new HashMap<>();
     private static final Consumer<UUID> SESSION_TICK = SchismNavigation::sessionTick;
     private static boolean installed;
-    private record Running(BlockPos goal, SchismataSession pathfinder) {}
+    private record Running(BlockPos goal, SchismataSession pathfinder, Object owner) {}
 
     private SchismNavigation() {}
 
@@ -54,17 +54,25 @@ public final class SchismNavigation {
     }
 
     public static boolean move(UUID id, BlockPos target) {
+        return move(id, target, null);
+    }
+
+    /** A subordinate task must not replace a path owned by another task. A normal RTS order can preempt it. */
+    public static boolean move(UUID id, BlockPos target, Object owner) {
         if (!installed || id == null || target == null || !SchismRuntime.canAutomate(id)) return false;
         var requested = target.immutable();
         var current = RUNNING.get(id);
-        if (current != null && current.goal().equals(requested) && current.pathfinder().active()) return true;
+        if (current != null) {
+            if (owner != null && current.owner() != owner && current.pathfinder().active()) return false;
+            if (current.owner() == owner && current.goal().equals(requested) && current.pathfinder().active()) return true;
+        }
         stop(id);
         try {
             return SchismRuntime.withAutomationSession(id, mc -> {
                 var pathfinder = new SchismataSession(mc, id);
                 try {
                     pathfinder.move(mc, requested);
-                    RUNNING.put(id, new Running(requested, pathfinder));
+                    RUNNING.put(id, new Running(requested, pathfinder, owner));
                 } catch (RuntimeException ex) {
                     pathfinder.close();
                     throw ex;
@@ -79,6 +87,17 @@ public final class SchismNavigation {
     public static boolean active(UUID id) {
         var running = RUNNING.get(id);
         return running != null && running.pathfinder().active();
+    }
+
+    public static boolean active(UUID id, Object owner) {
+        var running = RUNNING.get(id);
+        return running != null && running.owner() == owner && running.pathfinder().active();
+    }
+
+    /** Release only the path we submitted; a replacement has already taken exclusive ownership. */
+    public static void stop(UUID id, Object owner) {
+        var running = RUNNING.get(id);
+        if (running != null && running.owner() == owner) stop(id);
     }
 
     public static void stop(UUID id) {

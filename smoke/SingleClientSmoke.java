@@ -171,6 +171,7 @@ public final class SingleClientSmoke implements FabricClientGameTest {
             testCaveLayers(c,a,b,observer);
             testLongTypedMining(c,a);
             testOrdinaryDistantMining(c,a);
+            testUpstreamBlueprint(c,a);
         }
         if (dev.exocutor.tandem.schismata.ui.SchismataRts.allowLodBackdrop()) testLodBackdrop(c,a);
         System.out.println("[SCHISM SMOKE] One client: RTS, concurrent movement, queued mining, observer, Z camera handoff");
@@ -249,10 +250,9 @@ public final class SingleClientSmoke implements FabricClientGameTest {
                 c.getInput().pressKey(InputConstants.KEY_K);
                 c.waitFor(mc -> cutHeight() == null, 80);
             }
-            long drawnBefore = dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws();
+            // Wait for the dedicated masked mesh, not just the requested setting.
             c.getInput().pressKey(InputConstants.KEY_K);
-            c.waitFor(mc -> dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws() > drawnBefore
-                    && dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame().cutaway() != null, 200);
+            c.waitFor(mc -> rangeVisible(b), 660);
             c.runOnClient(mc -> {
                 var roof = b.level.getBlockState(new BlockPos(324,194,0));
                 if (roof.isAir()) throw new AssertionError("Visual cutaway removed the real roof");
@@ -300,6 +300,12 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         System.out.println("[SCHISM SMOKE] Ctrl+X clears only current; Ctrl+Shift+X clears all");
     }
 
+    private static boolean rangeVisible(Session source) {
+        var frame = dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame();
+        return frame != null && frame.cutaway() != null
+                && dev.exocutor.tandem.SchismBorrowedView.isRangeDisplayed(source,frame.cutaway());
+    }
+
     private static Integer cutHeight() {
         var frame = dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame();
         return frame == null || frame.cutaway() == null ? null : frame.cutaway().ceilingY();
@@ -318,7 +324,7 @@ public final class SingleClientSmoke implements FabricClientGameTest {
     private void testCaveLayers(ClientGameTestContext c, Session a, Session b, Session surface) {
         c.getInput().pressKey(InputConstants.KEY_ESCAPE);
         c.waitFor(mc -> mc.gui.screen() == null, 100);
-        publish("prepare-cave", "cave y168, solid overhead y185");
+        publish("prepare-cave", "floor 167 and roof 172–173 in the same vertical Minecraft section");
         c.waitFor(mc -> Files.exists(signals.resolve("cave-placed")) && b.player.getY() < 170
                 && b.player.getY() > 166 && b.player.onGround(), 420);
         c.getInput().pressKey(InputConstants.KEY_R);
@@ -329,8 +335,9 @@ public final class SingleClientSmoke implements FabricClientGameTest {
                     new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT,0)), false);
         });
         c.getInput().pressKey(InputConstants.KEY_M);
-        c.waitFor(mc -> mc.player == a.player && Integer.valueOf(176).equals(cutHeight())
-                && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(b) && hasPointAtY(mc,167), 360);
+        c.waitFor(mc -> mc.player == a.player && Integer.valueOf(170).equals(cutHeight())
+                && rangeVisible(b) && dev.exocutor.tandem.SchismBorrowedView.displayedFrame(b).range().drew(new BlockPos(324,167,0))
+                && hasPointAtY(mc,167), 650);
         var before = c.computeOnClient(mc -> {
             var shot = SchismPictureInPicture.frameSample(b.id,true);
             return shot == null ? 0L : shot.sequence();
@@ -340,22 +347,23 @@ public final class SingleClientSmoke implements FabricClientGameTest {
             var surfaceShot = SchismPictureInPicture.frameSample(surface.id,true);
             return shot != null && shot.sequence() > before && shot.underCeiling() && !shot.spectator()
                     && shot.cameraPosition().y < 172 && shot.compiledNearbySections() > 0
+                    && shot.centerMeshReady() && shot.centerHit() != null && shot.centerHit().getX() == 331
                     && surfaceShot != null && !surfaceShot.underCeiling();
         }, 300);
-        screenshot(c,"schismata-cave-located-live-pip");
-        c.getInput().pressKey(InputConstants.KEY_PAGEUP);
-        c.waitFor(mc -> Integer.valueOf(192).equals(cutHeight()) && hasPointAtY(mc,185),160);
+        verifyCavePixels(c,b);
+        for(int i=0;i<4;i++) c.getInput().pressKey(InputConstants.KEY_PAGEUP);
+        c.waitFor(mc -> Integer.valueOf(174).equals(cutHeight()) && rangeVisible(b) && hasPointAtY(mc,173),650);
         screenshot(c,"schismata-cave-layer-raised");
-        c.getInput().pressKey(InputConstants.KEY_PAGEDOWN);
-        c.waitFor(mc -> Integer.valueOf(176).equals(cutHeight()) && hasPointAtY(mc,167),160);
+        for(int i=0;i<4;i++) c.getInput().pressKey(InputConstants.KEY_PAGEDOWN);
+        c.waitFor(mc -> Integer.valueOf(170).equals(cutHeight()) && rangeVisible(b) && hasPointAtY(mc,167),650);
         screenshot(c,"schismata-cave-layer-lowered");
         c.getInput().pressKey(InputConstants.KEY_K);
-        c.waitFor(mc -> cutHeight() == null && hasPointAtY(mc,185),160);
+        c.waitFor(mc -> cutHeight() == null && hasPointAtY(mc,173),160);
         c.runOnClient(mc -> {
-            if (b.level.getBlockState(new BlockPos(324,185,0)).isAir())
+            if (b.level.getBlockState(new BlockPos(324,173,0)).isAir())
                 throw new AssertionError("Cutaway must not remove roof from the actual world");
         });
-        System.out.println("[SCHISM SMOKE] Rosters located cave player without switching. Fresh cave/surface PiPs; PgUp exposed Y185 and PgDn Y167; K restored intact roof.");
+        System.out.println("[SCHISM SMOKE] Rosters located cave player without switching. Fresh cave/surface PiPs; PgUp exposed Y173 and PgDn Y167 within one native section; K restored intact roof.");
         c.getInput().pressKey(InputConstants.KEY_ESCAPE);
         c.waitFor(mc -> mc.gui.screen() == null, 80);
     }
@@ -421,6 +429,99 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         publish("verify-ordinary","one distant slab removed, cobblestone unchanged");
         c.waitFor(mc -> Files.exists(signals.resolve("ordinary-verified")),240);
         System.out.println("[SCHISM SMOKE] Ordinary single-target right click approached and mined a distant partial block only.");
+    }
+
+    private void testUpstreamBlueprint(ClientGameTestContext c, Session actor) {
+        c.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        c.waitFor(mc -> mc.gui.screen() == null, 100);
+        var first = new BlockPos(31,184,3);
+        var second = new BlockPos(33,184,3);
+        var other = new BlockPos(32,184,5);
+        publish("prepare-blueprint","two exact cobblestone targets and an untouched sentinel");
+        c.waitFor(mc -> Files.exists(signals.resolve("blueprint-placed")) && actor.player.getX() < 21.5
+                && actor.player.getInventory().getItem(0).is(net.minecraft.world.item.Items.COBBLESTONE)
+                && actor.player.getInventory().getItem(0).getCount() == 4
+                && actor.level.getBlockState(other).is(net.minecraft.world.level.block.Blocks.GOLD_BLOCK),350);
+        c.runOnClient(mc -> {
+            try {
+                var dir = mc.gameDirectory.toPath().resolve("schismata").resolve("blueprints");
+                Files.createDirectories(dir);
+                var nbt = new net.minecraft.nbt.CompoundTag();
+                nbt.put("size",intList(3,1,1));
+                var palette = new net.minecraft.nbt.ListTag();
+                var cobble = new net.minecraft.nbt.CompoundTag();
+                cobble.putString("Name","minecraft:cobblestone");
+                palette.add(cobble);
+                nbt.put("palette",palette);
+                var blocks = new net.minecraft.nbt.ListTag();
+                for (int x : new int[]{0,2}) {
+                    var block = new net.minecraft.nbt.CompoundTag();
+                    block.put("pos",intList(x,0,0));
+                    block.putInt("state",0);
+                    blocks.add(block);
+                }
+                nbt.put("blocks",blocks);
+                nbt.put("entities", new net.minecraft.nbt.ListTag());
+                net.minecraft.nbt.NbtIo.writeCompressed(nbt,dir.resolve("smoke-rts-blueprint.nbt"));
+                dev.exocutor.tandem.schismata.blueprint.SchismBlueprintSelection.load(mc,"smoke-rts-blueprint.nbt");
+            } catch(Exception ex) { throw new AssertionError("Could not import test vanilla NBT blueprint",ex); }
+        });
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.getInput().pressKey(InputConstants.KEY_B);
+        c.waitTicks(15);
+        stageAt(c,first,true);
+        c.waitFor(mc -> ((SchismataRtsScreen)mc.gui.screen()).stagedBlueprintSize() == 2
+                && actor.level.getBlockState(first).isAir() && actor.level.getBlockState(second).isAir(),140);
+        screenshot(c,"schismata-imported-blueprint-preview");
+        publish("verify-blueprint-preview","ghosts only before enter");
+        c.waitFor(mc -> Files.exists(signals.resolve("blueprint-preview-verified")),240);
+        c.getInput().pressKey(InputConstants.KEY_RETURN);
+        try {
+            c.waitFor(mc -> actor.level.getBlockState(first).is(net.minecraft.world.level.block.Blocks.COBBLESTONE)
+                    && actor.level.getBlockState(second).is(net.minecraft.world.level.block.Blocks.COBBLESTONE)
+                    && actor.player.getX() > 27 && actor.player.getInventory().getItem(0).getCount() == 2
+                    && dev.exocutor.tandem.schismata.SchismataBuilding.lastResult(actor.id)
+                         .filter(result -> result.serverVerified() && result.target().equals(second)).isPresent(),950);
+        } catch(Throwable failure) {
+            c.runOnClient(mc -> System.out.println("[SCHISM SMOKE] Blueprint diagnostic " + actor.player.position() + " "
+                    + dev.exocutor.tandem.schismata.SchismataBuilding.status(actor.id) + " "
+                    + dev.exocutor.tandem.schismata.SchismataBuilding.lastResult(actor.id)));
+            throw failure;
+        }
+        publish("verify-blueprint-built","real worker reached and consumed both blocks");
+        c.waitFor(mc -> Files.exists(signals.resolve("blueprint-built-verified")),240);
+        screenshot(c,"schismata-blueprint-built");
+        c.getInput().pressKey(InputConstants.KEY_N);
+        stageAt(c,first,false);
+        c.waitFor(mc -> ((SchismataRtsScreen)mc.gui.screen()).stagedBlueprintSize() == 2
+                && actor.level.getBlockState(first).is(net.minecraft.world.level.block.Blocks.COBBLESTONE),120);
+        c.getInput().pressKey(InputConstants.KEY_RETURN);
+        c.waitFor(mc -> actor.level.getBlockState(first).isAir() && actor.level.getBlockState(second).isAir()
+                && actor.level.getBlockState(other).is(net.minecraft.world.level.block.Blocks.GOLD_BLOCK),800);
+        publish("verify-blueprint-removed","matched blocks removed, adjacent sentinel intact");
+        c.waitFor(mc -> Files.exists(signals.resolve("blueprint-removed-verified")),240);
+        System.out.println("[SCHISM SMOKE] Imported original NBT, preview-only, survival build using two real items, authoritative updates, exact dismantle.");
+    }
+
+    private static net.minecraft.nbt.ListTag intList(int... values) {
+        var result = new net.minecraft.nbt.ListTag();
+        for (var i : values) result.add(net.minecraft.nbt.IntTag.valueOf(i));
+        return result;
+    }
+
+    private static void stageAt(ClientGameTestContext c, BlockPos target, boolean selectActor) {
+        c.runOnClient(mc -> {
+            var screen=(SchismataRtsScreen)mc.gui.screen();
+            if (selectActor) screen.mouseClicked(new MouseButtonEvent(12,61,new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT,0)),false);
+            int w=mc.getWindow().getGuiScaledWidth(), h=mc.getWindow().getGuiScaledHeight();
+            for(int y=34;y<h-31;y+=2) for(int x=Math.clamp(w/3,110,183)+4;x<w-2;x+=2) {
+                if (!target.equals(screen.blueprintTarget(x,y))) continue;
+                screen.mouseClicked(new MouseButtonEvent(x,y,new MouseButtonInfo(InputConstants.MOUSE_BUTTON_RIGHT,0)),false);
+                return;
+            }
+            throw new AssertionError("Could not stage blueprint at " + target);
+        });
     }
 
     private static boolean hasPreviews(boolean tactical, Session... wanted) {
@@ -702,6 +803,39 @@ public final class SingleClientSmoke implements FabricClientGameTest {
                 && floor.isCollisionShapeFullBlock(level, ground)
                 && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
                 && level.getBlockState(feet.above()).getCollisionShape(level, feet.above()).isEmpty();
+    }
+
+    private void verifyCavePixels(ClientGameTestContext c, Session session) {
+        var box = c.computeOnClient(mc -> {
+            var screen = (SchismataRtsScreen)mc.gui.screen();
+            var tile = screen.previewTile(session.id);
+            if (tile == null) throw new AssertionError("Cave actor has no preview tile");
+            return new double[]{tile.x()+2,tile.y()+tile.labelHeight()+2,tile.width()-4,tile.height()-tile.labelHeight()-15,
+                            mc.getWindow().getGuiScaledWidth(),mc.getWindow().getGuiScaledHeight()};
+        });
+        try {
+            int blue = 0, green = 0;
+            for(int pass=0;pass<8;pass++) {
+                Path actual = c.takeScreenshot("schismata-cave-frame-pixels");
+                var image = javax.imageio.ImageIO.read(actual.toFile());
+                double sx=image.getWidth()/box[4], sy=image.getHeight()/box[5];
+                blue=0;green=0;
+                for(int y=(int)(box[1]*sy);y<(int)((box[1]+box[3])*sy);y++)
+                    for(int x=(int)(box[0]*sx);x<(int)((box[0]+box[2])*sx);x++) {
+                        int color=image.getRGB(x,y), r=color>>16&255, g=color>>8&255, b=color&255;
+                        if (b>43 && b>1.7*r && b>1.35*g) blue++;
+                        if (g>43 && g>1.6*r && g>1.6*b) green++;
+                    }
+                if (blue >= 20 && green >= 20) {
+                    Files.copy(actual,signals.resolve("schismata-cave-located-live-pip.png"),StandardCopyOption.REPLACE_EXISTING);
+                    System.out.println("[SCHISM SMOKE] Cave preview rendered trusted fixture wall/floor pixels: blue="+blue+" green="+green);
+                    return;
+                }
+                c.waitTicks(18);
+            }
+            throw new AssertionError("Cave preview had no colored geometry: blue="+blue+" green="+green+" sample="
+                    + c.computeOnClient(mc -> SchismPictureInPicture.frameSample(session.id,true)));
+        } catch(IOException ex) { throw new UncheckedIOException(ex); }
     }
 
     private void screenshot(ClientGameTestContext c, String name) {

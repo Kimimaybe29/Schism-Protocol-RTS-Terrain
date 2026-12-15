@@ -20,6 +20,7 @@ public class MinecraftMixin {
         Tandem.tick();
         SchismNavigation.tick();
         SchismataOrders.tick();
+        dev.exocutor.tandem.schismata.SchismataBuilding.tick();
     }
 
     @WrapOperation(method = "tick", at = @At(value = "INVOKE",

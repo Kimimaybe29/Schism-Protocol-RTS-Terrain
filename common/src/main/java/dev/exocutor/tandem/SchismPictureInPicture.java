@@ -27,13 +27,18 @@ import net.minecraft.client.renderer.GlobalSettingsUniform;
 import net.minecraft.client.renderer.Lightmap;
 import net.minecraft.client.renderer.LightmapRenderStateExtractor;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.fog.FogRenderer;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.util.Util;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector4f;
 import java.util.ArrayList;
@@ -72,6 +77,7 @@ public final class SchismPictureInPicture {
     private static int nextSource;
     private static long capturedFrames;
     private static boolean drawing;
+    private static CaveCapture caveExtraction;
 
     private SchismPictureInPicture() {}
 
@@ -122,7 +128,28 @@ public final class SchismPictureInPicture {
     }
 
     public record FrameSample(long sequence, Vec3 cameraPosition, boolean underCeiling, boolean spectator,
-                              boolean eyeInSolid, int addedNearbySections, int compiledNearbySections) {}
+                              boolean eyeInSolid, int addedNearbySections, int compiledNearbySections,
+                              BlockPos centerHit, boolean centerMeshReady) {}
+
+    private record CaveCapture(LevelExtractor extractor, LevelRenderer renderer, ClientLevel level,
+                               Camera camera, BlockPos eye) {}
+
+    /** Supply the exact eye-frustum candidates when vanilla queues dirty meshes, not only when it draws. */
+    public static ObjectArrayList<RenderSection> caveSectionsToCompile(
+            LevelExtractor extractor, LevelRenderer renderer, ObjectArrayList<RenderSection> original) {
+        var cave = caveExtraction;
+        if (!drawing || cave == null || cave.extractor != extractor || cave.renderer != renderer) return original;
+        var area = renderer.viewArea();
+        if (area == null) return original;
+        area.repositionCamera(net.minecraft.core.SectionPos.of(cave.camera.position()));
+        var sections = new ObjectArrayList<>(original);
+        var included = Collections.newSetFromMap(new IdentityHashMap<RenderSection, Boolean>());
+        included.addAll(original);
+        for (var section : NearbyVisibility.candidates(renderer, cave.level, cave.camera, cave.eye)) {
+            if (included.add(section)) sections.add(section);
+        }
+        return sections;
+    }
 
     private static boolean current(Frame frame, boolean tactical) {
         return (tactical || frame.session != Tandem.active()) && frame.session.ready()
@@ -259,9 +286,11 @@ public final class SchismPictureInPicture {
         if (tile.detailsHeight == 0) return;
         int x = tile.x, y = tile.y + tile.height, width = tile.width;
         var id = tile.preview.id;
-        String task = SchismataOrders.status(id);
-        var queue = SchismataOrders.queue(id);
-        var events = SchismataOrders.events(id);
+        boolean constructing = dev.exocutor.tandem.schismata.SchismataBuilding.hasOrders(id);
+        String task = constructing ? dev.exocutor.tandem.schismata.SchismataBuilding.status(id) : SchismataOrders.status(id);
+        var queue = constructing ? dev.exocutor.tandem.schismata.SchismataBuilding.queue(id) : SchismataOrders.queue(id);
+        var events = constructing ? dev.exocutor.tandem.schismata.SchismataBuilding.events(id) : SchismataOrders.events(id);
+        if (events.isEmpty()) events = dev.exocutor.tandem.schismata.SchismataBuilding.events(id);
         int queued = queue.size();
         if (task == null || task.isBlank() || task.equals("Idle"))
             task = Component.translatable("schismata.unit.idle").getString();
@@ -444,6 +473,9 @@ public final class SchismPictureInPicture {
         long retryAt;
         long completed;
         long lastCameraTick;
+        BlockPos caveTarget;
+        BlockState caveTargetState;
+        long caveTargetDirtyAt;
         FrameSample sample;
 
         Frame(Session session) {
@@ -509,6 +541,22 @@ public final class SchismPictureInPicture {
             boolean underCeiling = eye.getY() < frame.level.getHeight(
                     Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, eye.getX(), eye.getZ());
             boolean eyeInSolid = frame.level.getBlockState(eye).isSolidRender();
+            BlockPos centerHit = underCeiling ? centerTerrainHit(frame.level, selected.player, camera) : null;
+            boolean expectVisibleMesh = centerHit != null && !eyeInSolid && mc.levelRenderer.viewArea() != null;
+            var centerState = expectVisibleMesh ? frame.level.getBlockState(centerHit) : null;
+            if (expectVisibleMesh) {
+                if (frame.caveTarget == null || !net.minecraft.core.SectionPos.of(centerHit).equals(
+                        net.minecraft.core.SectionPos.of(frame.caveTarget))
+                        || centerHit.equals(frame.caveTarget) && frame.caveTargetState != centerState) {
+                    frame.caveTargetDirtyAt = Util.getNanos();
+                    mc.levelExtractor.setSectionDirty(centerHit.getX() >> 4, centerHit.getY() >> 4, centerHit.getZ() >> 4);
+                }
+                frame.caveTarget = centerHit;
+                frame.caveTargetState = centerState;
+            } else {
+                frame.caveTarget = null;
+                frame.caveTargetState = null;
+            }
 
             gs.shouldRenderLevel = true;
             access.schism$pipExtractOptions();
@@ -522,8 +570,12 @@ public final class SchismPictureInPicture {
             cameraState.fogType = camera.getFluidInCamera();
             cameraState.fogData = fog.setupFog(camera, mc.options.getEffectiveRenderDistance(), delta, 0f, selected.level);
             float partial = delta.getGameTimeDeltaPartialTick(false);
+            var previousCave = caveExtraction;
+            caveExtraction = underCeiling ? new CaveCapture(mc.levelExtractor, mc.levelRenderer, frame.level, camera, eye) : null;
             try (var collection = mc.levelExtractor.collectPerFrameMainThreadGizmos()) {
                 mc.levelExtractor.extract(delta, camera, partial);
+            } finally {
+                caveExtraction = previousCave;
             }
 
             RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
@@ -538,6 +590,10 @@ public final class SchismPictureInPicture {
             RenderSystem.setProjectionMatrix(projection.getBuffer(cameraState.projectionMatrix), ProjectionType.PERSPECTIVE);
             fog.updateBuffer(cameraState.fogData);
             int nearbyAdded, nearbyCompiled;
+            // Rendering runs pending compiles after building draw groups. Read mesh readiness
+            // first so uploading midway through this pass can't publish the older sky-only image.
+            boolean centerReady = !expectVisibleMesh || caveTargetReady(mc.levelRenderer, centerHit,
+                    frame.caveTargetDirtyAt, Util.toMillis(gs.optionsRenderState.chunkSectionFadeInTime));
             try (var nearby = underCeiling
                         ? NearbyVisibility.include(mc.levelRenderer, frame.level, camera, eye)
                         : NearbyVisibility.NONE;
@@ -550,11 +606,12 @@ public final class SchismPictureInPicture {
             mc.levelRenderer.endFrame();
             fog.endFrame();
             pool.endFrame();
+            if (!centerReady) return; // wait/current placeholder; never reuse a sky-only or old-surface thumbnail.
             // Vanilla screen-quad blit scales GPU-side; no screenshot or CPU readback.
             RenderSystem.getDevice().createCommandEncoder().clearColorTexture(frame.thumbnail.getColorTexture(), CLEAR);
             scratch.blitAndBlendToTexture(frame.thumbnail.getColorTextureView(), null);
             frame.sample = new FrameSample(frame.completed + 1, camera.position(), underCeiling,
-                    selected.player.isSpectator(), eyeInSolid, nearbyAdded, nearbyCompiled);
+                    selected.player.isSpectator(), eyeInSolid, nearbyAdded, nearbyCompiled, centerHit, centerReady);
         } finally {
             state.cameraRenderState = previousCameraState;
             foregroundTextures.bind(main);
@@ -567,6 +624,24 @@ public final class SchismPictureInPicture {
             RenderSystem.setProjectionMatrix(priorProjection, priorProjectionType);
             RenderSystem.setGlobalSettingsUniform(priorGlobals);
         }
+    }
+
+    private static BlockPos centerTerrainHit(ClientLevel level, LocalPlayer player, Camera camera) {
+        var forward = camera.forwardVector();
+        var origin = camera.position();
+        var end = origin.add(forward.x() * 32, forward.y() * 32, forward.z() * 32);
+        var hit = level.clip(new ClipContext(origin, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+        return hit.getType() == HitResult.Type.BLOCK
+                && ChunkResidency.coversRay(level, origin, hit.getLocation()) ? hit.getBlockPos() : null;
+    }
+
+    private static boolean caveTargetReady(LevelRenderer renderer, BlockPos pos, long dirtyAt, long fadeMillis) {
+        var area = renderer.viewArea();
+        var section = area == null ? null : area.getRenderSectionAt(pos);
+        if (section == null) return false;
+        var mesh = section.getSectionMesh();
+        return mesh.hasRenderableLayers() && mesh.getCompileTaskStartTime() - dirtyAt >= 0
+                && section.getVisibility(Util.getMillis(), fadeMillis) >= .75f;
     }
 
     /**
@@ -593,30 +668,39 @@ public final class SchismPictureInPicture {
             try {
                 var included = Collections.newSetFromMap(new IdentityHashMap<RenderSection, Boolean>());
                 included.addAll(result.sections);
-                var frustum = camera.getCullFrustum();
-                int eyeX = eye.getX() >> 4, eyeY = eye.getY() >> 4, eyeZ = eye.getZ() >> 4;
-                var origin = new BlockPos.MutableBlockPos();
-                for (int dx = -CAVE_SECTION_RADIUS; dx <= CAVE_SECTION_RADIUS; dx++) {
-                    for (int dz = -CAVE_SECTION_RADIUS; dz <= CAVE_SECTION_RADIUS; dz++) {
-                        int cx = eyeX + dx, cz = eyeZ + dz;
-                        if (!ChunkResidency.loaded(level, cx, cz)) continue;
-                        for (int dy = -CAVE_SECTION_RADIUS; dy <= CAVE_SECTION_RADIUS; dy++) {
-                            int cy = eyeY + dy;
-                            origin.set(cx << 4, cy << 4, cz << 4);
-                            var section = area.getRenderSectionAt(origin);
-                            if (section == null || !origin.equals(section.getRenderOrigin())
-                                    || (!section.getBoundingBox().contains(camera.position())
-                                        && !frustum.isVisible(section.getBoundingBox()))) continue;
-                            if (section.getSectionMesh().hasRenderableLayers()) result.compiled++;
-                            if (included.add(section)) result.sections.add(section);
-                        }
-                    }
+                for (var section : candidates(renderer, level, camera, eye)) {
+                    if (section.getSectionMesh().hasRenderableLayers()) result.compiled++;
+                    if (included.add(section)) result.sections.add(section);
                 }
                 return result;
             } catch (RuntimeException | Error failure) {
                 result.close();
                 throw failure;
             }
+        }
+
+        static ObjectArrayList<RenderSection> candidates(LevelRenderer renderer, ClientLevel level, Camera camera,
+                                                         BlockPos eye) {
+            var area = renderer.viewArea();
+            var candidates = new ObjectArrayList<RenderSection>();
+            if (area == null) return candidates;
+            var frustum = camera.getCullFrustum();
+            int eyeX = eye.getX() >> 4, eyeY = eye.getY() >> 4, eyeZ = eye.getZ() >> 4;
+            var origin = new BlockPos.MutableBlockPos();
+            for (int dx = -CAVE_SECTION_RADIUS; dx <= CAVE_SECTION_RADIUS; dx++) {
+                for (int dz = -CAVE_SECTION_RADIUS; dz <= CAVE_SECTION_RADIUS; dz++) {
+                    int cx = eyeX + dx, cz = eyeZ + dz;
+                    if (!ChunkResidency.loaded(level, cx, cz)) continue;
+                    for (int dy = -CAVE_SECTION_RADIUS; dy <= CAVE_SECTION_RADIUS; dy++) {
+                        origin.set(cx << 4, (eyeY + dy) << 4, cz << 4);
+                        var section = area.getRenderSectionAt(origin);
+                        if (section == null || !origin.equals(section.getRenderOrigin())) continue;
+                        var bounds = section.getBoundingBox();
+                        if (bounds.contains(camera.position()) || frustum.isVisible(bounds)) candidates.add(section);
+                    }
+                }
+            }
+            return candidates;
         }
 
         int added() {

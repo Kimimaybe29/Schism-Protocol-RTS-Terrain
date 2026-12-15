@@ -10,6 +10,8 @@
 
 一个 Minecraft 窗口操控一支小队。这一版以 Native / Tandem 的玩家会话为底层，没有通过隐藏、重启或轮流打开多个 Minecraft 客户端来模拟切换。每个队员有自己的服务器连接、玩家、世界和游戏操作状态。客户端只开一次；进入游戏后可以继续加入队员或在队员之间切换。
 
+[第三方模组、源码出处与新功能复用流程](docs/THIRD-PARTY-MODS.md)
+
 ## 安装与联机
 
 - 建议新建独立的 **Minecraft Java 26.3 / Fabric 0.20.1 / JDK 25** 游戏实例。装入对应的 Fabric API、`schismata-protocol-fabric-…jar` 和配套的 **`baritone-schismata-fabric.jar`**。

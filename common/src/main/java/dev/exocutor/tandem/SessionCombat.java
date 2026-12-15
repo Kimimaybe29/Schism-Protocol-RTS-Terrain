@@ -107,7 +107,7 @@ final class SessionCombat {
         if (!mob.isAlive()) return Check.stop(AttackResult.DONE);
         if (!attackableMob(mob) || mob.isInvisibleTo(player) || player.isAlliedTo(mob) || !player.canAttack(mob))
             return Check.stop(AttackResult.BLOCKED);
-        if (!s.level.hasChunkAt(player.blockPosition()) || !s.level.hasChunkAt(mob.blockPosition()))
+        if (!ChunkResidency.loaded(s.level, player.blockPosition()) || !ChunkResidency.loaded(s.level, mob.blockPosition()))
             return Check.stop(AttackResult.OUT_OF_REACH);
 
         var item = player.getMainHandItem();
@@ -159,6 +159,7 @@ final class SessionCombat {
             if (hit == null || hit.getEntity() != target || eye.distanceToSqr(hit.getLocation()) >= reach * reach)
                 continue;
             if (customRange != null && !customRange.isInRange(player, hit.getLocation())) continue;
+            if (!ChunkResidency.coversRay(level, eye, hit.getLocation())) continue;
             if (level.clip(new ClipContext(eye, hit.getLocation(), ClipContext.Block.OUTLINE,
                     ClipContext.Fluid.NONE, player)).getType() == HitResult.Type.MISS)
                 return aim;

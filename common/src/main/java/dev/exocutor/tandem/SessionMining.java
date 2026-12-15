@@ -24,9 +24,13 @@ final class SessionMining {
 
     MineResult request(Session session, BlockPos pos) {
         if (!session.ready() || session.player.isSpectator() || session.player.hasInfiniteMaterials()
-            || !session.player.isAlive() || !session.level.hasChunkAt(pos)) {
+            || !session.player.isAlive() || session.level.isOutsideBuildHeight(pos)) {
             cancel();
             return MineResult.BLOCKED;
+        }
+        if (!ChunkResidency.loaded(session.level, session.player.blockPosition()) || !ChunkResidency.loaded(session.level, pos)) {
+            cancel();
+            return MineResult.OUT_OF_REACH;
         }
         double reach = reach(session.player);
         Vec3 eye = session.player.getEyePosition();
@@ -79,7 +83,7 @@ final class SessionMining {
             stopInScope(s);
             return;
         }
-        if (!s.level.hasChunkAt(wanted)) {
+        if (!ChunkResidency.loaded(s.level, s.player.blockPosition()) || !ChunkResidency.loaded(s.level, wanted)) {
             result = MineResult.OUT_OF_REACH;
             stopInScope(s);
             return;
@@ -95,7 +99,8 @@ final class SessionMining {
         s.player.setYRot(Mth.wrapDegrees((float)Math.toDegrees(Math.atan2(-delta.x, delta.z))));
         s.player.setXRot((float)Math.toDegrees(Math.atan2(-delta.y, delta.horizontalDistance())));
         if (!(s.player.pick(reach(s.player), 1.0f, false) instanceof BlockHitResult hit)
-                || hit.getType() != HitResult.Type.BLOCK) {
+                || hit.getType() != HitResult.Type.BLOCK
+                || !ChunkResidency.coversRay(s.level, s.player.getEyePosition(), hit.getLocation())) {
             result = MineResult.OUT_OF_REACH;
             stopInScope(s);
             return;

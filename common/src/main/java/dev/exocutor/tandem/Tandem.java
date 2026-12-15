@@ -205,7 +205,7 @@ public final class Tandem {
         }
         boolean rtsOpen = s.gui == mc.gui && s.gui.screen() instanceof SchismataRtsScreen rts && rts.isWorldCurrent();
         if (rtsOpen && mc.player != null && mc.player.connection.getConnection() == s.connection) capture(s);
-        if (!rtsOpen || !canAutomateTask(s)) {
+        if (!rtsOpen || !canAutomateTask(s) || !ChunkResidency.loaded(level, s.player.blockPosition())) {
             clearForegroundAutomation(s);
             original.run();
             return;
@@ -553,7 +553,7 @@ public final class Tandem {
             if (s == active || s.closed) continue;
             inSession(s, () -> {
                 if (s.gameMode != null && s.player != null && s.level != null) {
-                    if (s.level.hasChunkAt(s.player.blockPosition())) {
+                    if (ChunkResidency.loaded(s.level, s.player.blockPosition())) {
                         Runnable compiled = s.player.connection.getPlayerCompiledSectionCallback();
                         if (compiled != null) compiled.run();
                     }
@@ -562,7 +562,8 @@ public final class Tandem {
                     capture(s);
                     if (s.gameMode == null || s.player == null || s.level == null) return;
                     s.logicalTicks++;
-                    if (s.ready() && s.player.isAlive()) runTaskHooks(SchismRuntime.BEFORE_BACKGROUND_TICK, s);
+                    if (!ChunkResidency.loaded(s.level, s.player.blockPosition())) s.taskInput.reset();
+                    else if (s.ready() && s.player.isAlive()) runTaskHooks(SchismRuntime.BEFORE_BACKGROUND_TICK, s);
                     s.taskInput.loadForTick(s.player, s.logicalTicks);
                     if (s.player.input != s.taskInput) s.player.input = s.taskInput;
                     s.level.tickRateManager().tick();

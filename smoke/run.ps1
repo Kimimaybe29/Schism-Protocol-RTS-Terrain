@@ -109,7 +109,7 @@ level-seed=20261215
 level-type=minecraft:normal
 max-players=5
 gamemode=survival
-difficulty=peaceful
+difficulty=easy
 spawn-protection=0
 view-distance=6
 simulation-distance=6
@@ -196,6 +196,7 @@ exit $LASTEXITCODE
         'fill -5 184 -7 29 186 7 minecraft:air',
         'fill 12 184 -4 12 185 -2 minecraft:stone',
         'setblock 22 184 3 minecraft:dirt',
+        'setblock 16 184 0 minecraft:dirt',
         'tp SchismataOne 0.5 184 3.5 -90 0',
         'tp SchismataTwo 0.5 184 -2.5 -90 0',
         'tp SchismataView 3.5 184 0.5 -90 0',
@@ -208,13 +209,35 @@ exit $LASTEXITCODE
     foreach($command in @(
         'data get entity SchismataOne Pos',
         'data get entity SchismataTwo Pos',
+        'data get entity SchismataView Pos',
+        'execute if block 16 184 0 minecraft:air if entity @a[name=SchismataView,x=13,y=183,z=0,dx=3,dy=2,dz=1] run say SCHISM_FOREGROUND_VERIFIED',
         'execute if block 22 184 3 minecraft:air run say SCHISM_MINING_VERIFIED',
         'execute if entity @a[name=SchismataOne,x=19,y=183,z=3,dx=3,dy=2,dz=1] if entity @a[name=SchismataTwo,x=22,y=183,z=-3,dx=2,dy=2,dz=1] run say SCHISM_POSITIONS_VERIFIED'
     )) {$server.StandardInput.WriteLine($command)}
     $server.StandardInput.Flush()
-    Wait-Until { (LogHas $serverLog 'SCHISM_MINING_VERIFIED') -and (LogHas $serverLog 'SCHISM_POSITIONS_VERIFIED') } 20 'Server did not confirm positions and mining'
+    Wait-Until { (LogHas $serverLog 'SCHISM_MINING_VERIFIED') -and (LogHas $serverLog 'SCHISM_POSITIONS_VERIFIED') -and (LogHas $serverLog 'SCHISM_FOREGROUND_VERIFIED') } 20 'Server did not confirm positions and mining'
     Set-Content -LiteralPath (Join-Path $signals 'verified-server') -Value 'confirmed'
-    Wait-Until {ClientSignal 'done'} 30 'No switch verification'
+    Wait-Until {ClientSignal 'prepare-combat'} 60 'Did not reach typed combat smoke'
+    foreach($command in @(
+        'setblock 16 184 2 minecraft:dirt',
+        'setblock 18 184 2 minecraft:dirt',
+        'setblock 17 184 4 minecraft:sand',
+        'summon minecraft:husk 18.5 184 0.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b,Tags:["schism_test_hostile"]}',
+        'summon minecraft:sheep 18.5 184 -2.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b,Tags:["schism_test_sheep"]}',
+        'summon minecraft:sheep 20.5 184 -2.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b,Tags:["schism_test_sheep"]}',
+        'summon minecraft:cow 19.5 184 -4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["schism_test_untargeted"]}',
+        'damage SchismataView 2 minecraft:generic',
+        'say SCHISM_COMBAT_PLACED'
+    )) {$server.StandardInput.WriteLine($command)}
+    $server.StandardInput.Flush()
+    Wait-Until {LogHas $serverLog 'SCHISM_COMBAT_PLACED'} 20 'Did not place combat fixture'
+    Set-Content -LiteralPath (Join-Path $signals 'combat-placed') -Value 'true'
+    Wait-Until {ClientSignal 'verify-combat'} 120 'Did not complete typed combat and mining'
+    $server.StandardInput.WriteLine('execute unless entity @e[tag=schism_test_hostile] unless entity @e[tag=schism_test_sheep] if entity @e[tag=schism_test_untargeted] if block 16 184 2 minecraft:air if block 18 184 2 minecraft:air if block 17 184 4 minecraft:sand run say SCHISM_TYPED_ORDERS_VERIFIED')
+    $server.StandardInput.Flush()
+    Wait-Until {LogHas $serverLog 'SCHISM_TYPED_ORDERS_VERIFIED'} 16 'Server did not confirm typed attack/mining or preserved non-targets'
+    Set-Content -LiteralPath (Join-Path $signals 'combat-verified') -Value 'true'
+    Wait-Until {ClientSignal 'done'} 90 'No switch verification'
     if(!$client.WaitForExit(45000)){throw 'Client test did not exit normally'}
     if($client.ExitCode -ne 0){throw "Client exited after test: $($client.ExitCode)"}
     Get-Content -LiteralPath $serverLog | Select-String 'entity data|SCHISM_.*VERIFIED'

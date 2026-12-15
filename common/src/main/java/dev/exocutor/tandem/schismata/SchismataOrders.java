@@ -3,6 +3,8 @@ package dev.exocutor.tandem.schismata;
 import dev.exocutor.tandem.api.SchismRuntime;
 import dev.exocutor.tandem.api.SchismRuntime.PlayerSnapshot;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -30,9 +32,10 @@ public final class SchismataOrders {
 
     public enum MineStep { RUNNING, DONE, OUT_OF_REACH, BLOCKED }
 
-    private enum Kind { MOVE, MINE }
-    private record Order(Kind kind, BlockPos target, String dimension) {
+    private enum Kind { MOVE, MINE, ATTACK }
+    private record Order(Kind kind, BlockPos target, String dimension, UUID targetEntity, String targetName, Identifier blockType) {
         String description() {
+            if (kind == Kind.ATTACK) return "Attack " + targetName;
             return (kind == Kind.MOVE ? "Move to " : "Mine ")
                     + target.getX() + ", " + target.getY() + ", " + target.getZ();
         }
@@ -43,6 +46,7 @@ public final class SchismataOrders {
     private static final int RESTART_DELAY = 20;
     private static final int MAX_PATH_ATTEMPTS = 3;
     private static final Map<UUID, Plan> PLANS = new HashMap<>();
+    private static final Map<UUID, Trail> TRAILS = new HashMap<>();
     private static Navigation navigation;
     private static Mining mining;
 
@@ -57,6 +61,9 @@ public final class SchismataOrders {
         int pathAttempts;
         boolean pathRequested;
         boolean miningStarted;
+        boolean attacking;
+        boolean paused;
+        BlockPos trackedMob;
 
         void resetExecution() {
             ticks = 0;
@@ -64,7 +71,31 @@ public final class SchismataOrders {
             pathAttempts = 0;
             pathRequested = false;
             miningStarted = false;
+            attacking = false;
+            paused = false;
+            trackedMob = null;
         }
+    }
+
+    private static final class Trail {
+        final ArrayDeque<String> recent = new ArrayDeque<>();
+        String dimension;
+        float health;
+        boolean ready;
+        int collisions;
+    }
+
+    public static List<String> events(UUID player) {
+        var trail = TRAILS.get(player);
+        return trail == null ? List.of() : List.copyOf(trail.recent);
+    }
+
+    private static void event(UUID id, String key, Object... args) {
+        var trail = TRAILS.computeIfAbsent(id, ignored -> new Trail());
+        String text = Component.translatable("schismata.log." + key, args).getString();
+        if (text.equals(trail.recent.peekFirst())) return;
+        trail.recent.addFirst(text);
+        if (trail.recent.size() > 8) trail.recent.removeLast();
     }
 
     public static void installNavigation(Navigation backend) {
@@ -91,6 +122,36 @@ public final class SchismataOrders {
         return submit(player, target, dimension, append, Kind.MINE);
     }
 
+    public static boolean attack(UUID actor, UUID entity, String dimension, boolean append) {
+        Objects.requireNonNull(actor);
+        Objects.requireNonNull(entity);
+        Objects.requireNonNull(dimension);
+        var target = SchismRuntime.attackTarget(actor, entity);
+        if (target.isEmpty() || !target.get().alive() || !dimension.equals(target.get().dimension())) return false;
+        return submitOrder(actor, new Order(Kind.ATTACK, null, dimension, entity, target.get().name(), null), append);
+    }
+
+    public static int mineType(UUID player, Identifier kind, String dimension, boolean append) {
+        Objects.requireNonNull(kind);
+        int queued = 0;
+        for (var target : TypedTargets.blocks(player, kind)) {
+            if (submitOrder(player, new Order(Kind.MINE, target, dimension, null, null, kind), append || queued != 0))
+                queued++;
+        }
+        if (queued == 0) event(player, "no_type", kind);
+        return queued;
+    }
+
+    public static int attackType(UUID player, Identifier kind, String dimension, boolean append) {
+        Objects.requireNonNull(kind);
+        int queued = 0;
+        for (var target : TypedTargets.entities(player, kind)) {
+            if (attack(player, target.id(), dimension, append || queued != 0)) queued++;
+        }
+        if (queued == 0) event(player, "no_type", kind);
+        return queued;
+    }
+
     private static boolean submit(UUID id, BlockPos pos, boolean append, Kind kind) {
         for (PlayerSnapshot player : SchismRuntime.players()) {
             if (player.id().equals(id)) {
@@ -104,8 +165,13 @@ public final class SchismataOrders {
         Objects.requireNonNull(id);
         Objects.requireNonNull(pos);
         Objects.requireNonNull(dimension);
+        return submitOrder(id, new Order(kind, pos.immutable(), dimension, null, null, null), append);
+    }
+
+    private static boolean submitOrder(UUID id, Order order, boolean append) {
+        Kind kind = order.kind;
         var player = SchismRuntime.players().stream().filter(p -> p.id().equals(id)).findFirst();
-        if (player.isEmpty() || !player.get().ready() || !dimension.equals(player.get().dimension())) {
+        if (player.isEmpty() || !player.get().ready() || !order.dimension.equals(player.get().dimension())) {
             return false;
         }
         Plan plan = PLANS.computeIfAbsent(id, ignored -> new Plan());
@@ -122,7 +188,8 @@ public final class SchismataOrders {
             plan.current = null;
             plan.resetExecution();
         }
-        plan.queue.add(new Order(kind, pos.immutable(), dimension));
+        plan.queue.add(order);
+        event(id, "queued", order.description());
         if (plan.current == null) plan.status = "Queued: " + plan.queue.peek().description();
         return true;
     }
@@ -135,6 +202,7 @@ public final class SchismataOrders {
         plan.current = null;
         plan.resetExecution();
         plan.status = "Stopped";
+        event(player, "stopped");
     }
 
     public static String status(UUID player) {
@@ -149,13 +217,14 @@ public final class SchismataOrders {
     }
 
     public static void tick() {
-        if (PLANS.isEmpty()) return;
         var connected = new HashSet<UUID>();
         for (PlayerSnapshot player : SchismRuntime.players()) {
             connected.add(player.id());
             Plan plan = PLANS.get(player.id());
+            observe(player, plan);
             if (plan != null) tickPlayer(player, plan);
         }
+        TRAILS.keySet().retainAll(connected);
         var entries = PLANS.entrySet().iterator();
         while (entries.hasNext()) {
             var entry = entries.next();
@@ -166,20 +235,44 @@ public final class SchismataOrders {
         }
     }
 
+    private static void observe(PlayerSnapshot p, Plan plan) {
+        var t = TRAILS.computeIfAbsent(p.id(), ignored -> new Trail());
+        if (p.ready() && t.ready && p.health() < t.health - .01f) {
+            event(p.id(), "damage", Math.round((t.health - p.health()) * 10f) / 10f);
+        } else if (!p.ready() && t.ready) {
+            event(p.id(), p.health() <= 0 ? "down" : "unready");
+        }
+        if (p.ready() && t.dimension != null && !p.dimension().equals(t.dimension))
+            event(p.id(), "dimension", p.dimension());
+        if (p.ready()) t.dimension = p.dimension();
+        if (p.ready() && p.horizontalCollision() && plan != null && plan.pathRequested) {
+            if (++t.collisions == 15) event(p.id(), "obstacle");
+        } else t.collisions = 0;
+        t.ready = p.ready();
+        t.health = p.health();
+    }
+
     private static void tickPlayer(PlayerSnapshot player, Plan plan) {
         if (plan.current == null) {
             plan.current = plan.queue.poll();
             if (plan.current == null) return;
             plan.resetExecution();
+            event(player.id(), "started", plan.current.description());
         }
         UUID id = player.id();
         Order order = plan.current;
-        if (!player.ready() || player.selected()) {
+        if (!SchismRuntime.canAutomate(id)) {
             cancelActions(id, plan);
             plan.restartDelay = 0;
             plan.pathAttempts = 0;
-            plan.status = player.selected() ? "Paused for manual control: " + order.description() : "Waiting for player";
+            plan.status = player.ready() && player.selected() ? "Paused for manual control: " + order.description() : "Waiting for player";
+            if (!plan.paused) event(id, "paused", order.description());
+            plan.paused = true;
             return;
+        }
+        if (plan.paused) {
+            event(id, "resumed", order.description());
+            plan.paused = false;
         }
         if (!player.dimension().equals(order.dimension)) {
             finish(id, plan, "Cancelled: player changed dimension");
@@ -190,8 +283,17 @@ public final class SchismataOrders {
             return;
         }
 
+        if (order.kind == Kind.ATTACK) {
+            attackStep(player, plan, order);
+            return;
+        }
         if (order.kind == Kind.MOVE && arrived(player, order.target)) {
             finish(id, plan, "Arrived: " + order.target.toShortString());
+            return;
+        }
+        if (order.kind == Kind.MINE && order.blockType != null
+                && !TypedTargets.stillMatches(id, order.target, order.blockType, plan.miningStarted)) {
+            finish(id, plan, "Selected block type changed or unloaded: " + order.target.toShortString());
             return;
         }
         if (order.kind == Kind.MINE && (nearBlock(player, order.target) || plan.miningStarted)) {
@@ -229,6 +331,51 @@ public final class SchismataOrders {
         plan.pathRequested = navigation.move(id, feet);
     }
 
+    private static void attackStep(PlayerSnapshot player, Plan plan, Order order) {
+        UUID id = player.id();
+        switch (SchismRuntime.attack(id, order.targetEntity)) {
+            case DONE -> finish(id, plan, "Target defeated: " + order.targetName);
+            case LOST -> finish(id, plan, "Lost target: " + order.targetName);
+            case BLOCKED -> finish(id, plan, "Cannot attack: " + order.targetName);
+            case RUNNING -> {
+                if (plan.pathRequested) navigation.stop(id);
+                plan.pathRequested = false;
+                plan.restartDelay = 0;
+                plan.pathAttempts = 0;
+                plan.attacking = true;
+                plan.status = "Attacking: " + order.targetName;
+            }
+            case OUT_OF_REACH -> {
+                if (plan.attacking) SchismRuntime.cancelAttack(id);
+                plan.attacking = false;
+                var entity = SchismRuntime.attackTarget(id, order.targetEntity);
+                if (entity.isEmpty() || !entity.get().alive()) {
+                    finish(id, plan, "Lost target: " + order.targetName);
+                    return;
+                }
+                var target = entity.get();
+                var feet = BlockPos.containing(target.x(), target.y(), target.z());
+                if (plan.trackedMob == null) plan.trackedMob = feet;
+                if (plan.restartDelay > 0 && --plan.restartDelay > 0) return;
+                if (feet.distSqr(plan.trackedMob) >= 4) {
+                    if (plan.pathRequested) navigation.stop(id);
+                    plan.pathRequested = false;
+                    plan.pathAttempts = 0;
+                    plan.trackedMob = feet;
+                }
+                plan.status = "Approaching: " + order.targetName;
+                if (plan.pathRequested && navigation.active(id)) return;
+                if (plan.pathAttempts >= MAX_PATH_ATTEMPTS) {
+                    finish(id, plan, "No route to target: " + order.targetName);
+                    return;
+                }
+                // The UUID never changes. Baritone chooses a walking route, never the attack target.
+                plan.pathRequested = navigation.move(id, approach(player, feet, plan.pathAttempts++));
+                plan.restartDelay = RESTART_DELAY;
+            }
+        }
+    }
+
     private static boolean arrived(PlayerSnapshot player, BlockPos goal) {
         return Math.abs(player.y() - goal.getY()) <= 0.75
                 && Math.abs(player.x() - (goal.getX() + 0.5)) <= 0.56
@@ -258,11 +405,14 @@ public final class SchismataOrders {
         plan.current = null;
         plan.resetExecution();
         plan.status = result;
+        event(id, "result", result);
     }
 
     private static void cancelActions(UUID id, Plan plan) {
         if (plan.pathRequested && navigation != null) navigation.stop(id);
         if (plan.miningStarted && mining != null) mining.cancel(id);
+        if (plan.attacking) SchismRuntime.cancelAttack(id);
+        plan.attacking = false;
         plan.pathRequested = false;
         plan.miningStarted = false;
     }

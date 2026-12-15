@@ -19,6 +19,8 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 
@@ -31,7 +33,7 @@ public final class SchismataRtsScreen extends Screen {
     private final Set<UUID> chosen = new LinkedHashSet<>();
     private final Set<Integer> keys = new HashSet<>();
     private List<PlayerSnapshot> roster = List.of();
-    private boolean uiMade, mine;
+    private boolean uiMade, mine, attack;
     private int first;
     private UUID lastRosterClick;
     private long lastRosterTap;
@@ -53,7 +55,7 @@ public final class SchismataRtsScreen extends Screen {
         refresh();
         if (uiMade) return;
         uiMade = true;
-        for (var unit : roster) if (!unit.selected() && unit.ready() && sameWorld(unit)) chosen.add(unit.id());
+        for (var unit : roster) if (unit.ready() && sameWorld(unit)) chosen.add(unit.id());
         if (chosen.isEmpty())
             roster.stream().filter(unit -> unit.selected() && unit.ready()).findFirst().ifPresent(unit -> chosen.add(unit.id()));
     }
@@ -95,11 +97,12 @@ public final class SchismataRtsScreen extends Screen {
         if (SchismataRts.TOGGLE_KEY.matches(e)) { onClose(); return true; }
         if (e.key() == InputConstants.KEY_A && e.hasControlDownWithQuirk()) {
             chosen.clear();
-            for (var unit : roster) if (unit.ready() && !unit.selected() && sameWorld(unit)) chosen.add(unit.id());
+            for (var unit : roster) if (unit.ready() && sameWorld(unit)) chosen.add(unit.id());
             return true;
         }
         switch (e.key()) {
-            case InputConstants.KEY_M -> { mine = !mine; return true; }
+            case InputConstants.KEY_M -> { mine = !mine; attack = false; return true; }
+            case InputConstants.KEY_T -> { attack = !attack; mine = false; return true; }
             case InputConstants.KEY_X -> { stop(); return true; }
             case InputConstants.KEY_P -> { pin(); return true; }
             case InputConstants.KEY_HOME -> { tactical.recenter(); return true; }
@@ -116,6 +119,7 @@ public final class SchismataRtsScreen extends Screen {
 
     @Override public boolean isPauseScreen() { return false; }
     @Override public void removed() {
+        SchismRuntime.releaseForegroundAutomation(this);
         keys.clear();
         selecting = false;
     }
@@ -138,6 +142,7 @@ public final class SchismataRtsScreen extends Screen {
     int firstRow() { return first; }
     List<PlayerSnapshot> roster() { return roster; }
     boolean mineMode() { return mine; }
+    boolean attackMode() { return attack; }
     boolean chosen(UUID id) { return chosen.contains(id); }
     int selectedCount() { return chosen.size(); }
     int runnableCount() { return commanded().size(); }
@@ -158,18 +163,30 @@ public final class SchismataRtsScreen extends Screen {
         return null;
     }
     public BlockPos pointedBlock(double x, double y) {
-        if (!canvas(x,y)) return null;
+        if (attack || !canvas(x,y)) return null;
         var hit = tactical.point(x, y, width, height, mine);
         return hit == null ? null : mine ? hit.getBlockPos() : tactical.movementTarget(hit);
     }
 
+    public Mob pointedAttackTarget(double x, double y) {
+        return attack && canvas(x, y) ? tactical.pointedMob(x, y, width, height) : null;
+    }
+
+    public UUID previewTakeControlAt(double x, double y) { return RtsOverlay.takeControlAt(this, x, y); }
+
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double x = event.x(), y = event.y();
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            UUID requestedPlayer = previewTakeControlAt(x, y);
+            if (requestedPlayer != null) {
+                if (SchismRuntime.select(requestedPlayer) && owner.gui.screen() == this) onClose();
+                return true;
+            }
             if (y < HEADER && x >= width - 30) { onClose(); return true; }
             if (x <= panel() && y >= 30 && y < 48) {
-                if (x < panel()/3.0) mine = false;
-                else if (x < panel()*2.0/3) mine = true;
+                if (x < panel()/4.0) { mine = false; attack = false; }
+                else if (x < panel()/2.0) { mine = true; attack = false; }
+                else if (x < panel()*3.0/4) { mine = false; attack = true; }
                 else stop();
                 return true;
             }
@@ -180,7 +197,7 @@ public final class SchismataRtsScreen extends Screen {
                 boolean repeated = doubleClick && unit.id().equals(lastRosterClick) && now - lastRosterTap < 500_000_000L;
                 lastRosterClick = unit.id();
                 lastRosterTap = now;
-                if (repeated && !event.hasShiftDown() && unit.ready() && SchismRuntime.select(unit.id())) onClose();
+                if (repeated && !event.hasShiftDown() && !unit.selected() && unit.ready() && SchismRuntime.select(unit.id())) onClose();
                 return true;
             }
             if (canvas(x,y)) {
@@ -192,7 +209,7 @@ public final class SchismataRtsScreen extends Screen {
         } else if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
             var unit = rowAt(x,y);
             if (unit != null) { pin(unit); return true; }
-            if (canvas(x,y)) { issue(x, y, event.hasShiftDown()); return true; }
+            if (canvas(x,y)) { issue(x, y, event.hasShiftDown(), event.hasControlDownWithQuirk()); return true; }
         }
         return event.button() == InputConstants.MOUSE_BUTTON_MIDDLE && canvas(x,y);
     }
@@ -255,16 +272,40 @@ public final class SchismataRtsScreen extends Screen {
     }
 
     private List<PlayerSnapshot> commanded() {
-        return roster.stream().filter(p -> chosen.contains(p.id()) && p.ready() && !p.selected() && sameWorld(p))
+        return roster.stream().filter(p -> chosen.contains(p.id()) && p.ready() && sameWorld(p))
                 .limit(MAX_TARGETS).toList();
     }
 
-    private void issue(double x, double y, boolean append) {
+    private void issue(double x, double y, boolean append, boolean byType) {
         var units = commanded();
         if (units.isEmpty()) { say("schismata.notice.select"); return; }
+        String dimension = world.dimension().identifier().toString();
+        if (attack) {
+            Mob mob = pointedAttackTarget(x, y);
+            if (mob == null) { say("schismata.notice.point_attack"); return; }
+            int orders = 0;
+            var kind = BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType());
+            for (var unit : units)
+                orders += byType ? SchismataOrders.attackType(unit.id(), kind, dimension, append)
+                        : SchismataOrders.attack(unit.id(), mob.getUUID(), dimension, append) ? 1 : 0;
+            if (orders == 0) { say(byType ? "schismata.notice.no_type" : "schismata.notice.refused"); return; }
+            markAt(mob.blockPosition());
+            say(byType ? "schismata.notice.attack_type" : "schismata.notice.attacking",
+                    orders, mob.getName().getString());
+            return;
+        }
         var target = pointedBlock(x,y);
         if (target == null) { say(mine ? "schismata.notice.point_mine" : "schismata.notice.point_move"); return; }
-        String dimension = world.dimension().identifier().toString();
+        if (mine && byType) {
+            var sample = world.getBlockState(target);
+            var kind = BuiltInRegistries.BLOCK.getKey(sample.getBlock());
+            int orders = 0;
+            for (var unit : units) orders += SchismataOrders.mineType(unit.id(), kind, dimension, append);
+            if (orders == 0) { say("schismata.notice.no_type"); return; }
+            markAt(target);
+            say("schismata.notice.mine_type", orders, sample.getBlock().getName());
+            return;
+        }
         int accepted = 0;
         for (int i = 0; i < units.size(); i++) {
             UUID id = units.get(i).id();
@@ -272,10 +313,14 @@ public final class SchismataRtsScreen extends Screen {
                     : SchismataOrders.move(id, tactical.memberTarget(target, i), dimension, append)) accepted++;
         }
         if (accepted == 0) { say("schismata.notice.refused"); return; }
-        mark = target;
-        markUntil = System.nanoTime() + 5_500_000_000L;
+        markAt(target);
         say(mine ? "schismata.notice.mining" : "schismata.notice.moving",
                 accepted, target.getX(), target.getY(), target.getZ());
+    }
+
+    private void markAt(BlockPos pos) {
+        mark = pos;
+        markUntil = System.nanoTime() + 5_500_000_000L;
     }
 
     private void stop() {

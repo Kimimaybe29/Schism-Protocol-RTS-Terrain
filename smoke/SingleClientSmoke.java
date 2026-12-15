@@ -59,10 +59,12 @@ public final class SingleClientSmoke implements FabricClientGameTest {
                 && Math.abs(a.player.getY() - 184) < 0.2 && Math.abs(b.player.getY() - 184) < 0.2
                 && a.player.onGround() && b.player.onGround(), 1000);
 
-        c.runOnClient(mc -> SchismPictureInPicture.setTarget(a.id));
         c.getInput().pressKey(InputConstants.KEY_R);
         c.waitForScreen(SchismataRtsScreen.class);
-        c.waitFor(mc -> SchismPictureInPicture.hasImage(a.id) && SchismPictureInPicture.capturedFrames() >= 4, 180);
+        c.waitFor(mc -> hasPreviews(true, a, b, observer)
+                && SchismPictureInPicture.capturedFrames(a.id, true) >= 2
+                && SchismPictureInPicture.capturedFrames(b.id, true) >= 2
+                && SchismPictureInPicture.capturedFrames(observer.id, true) >= 2, 240);
         c.waitTicks(20);
         screenshot(c, "schismata-rts-before-orders");
         c.runOnClient(mc -> {
@@ -128,26 +130,189 @@ public final class SingleClientSmoke implements FabricClientGameTest {
             }
             System.out.println("[SCHISM SMOKE] Independent observer A=" + seenA.position() + " B=" + seenB.position());
         });
+        testForegroundRts(c, observer);
         publish("verify-server", "query before handoff");
         c.waitFor(mc -> Files.exists(signals.resolve("verified-server")), 250);
-        c.getInput().pressKey(InputConstants.KEY_ESCAPE);
-        c.waitFor(mc -> mc.gui.screen() == null && SchismPictureInPicture.hasImage(a.id), 120);
-        screenshot(c, "schismata-pinned-hud");
-        // Real Tandem switch key; the same Minecraft object must present the new player.
-        c.getInput().pressKey(InputConstants.KEY_Z);
-        c.waitFor(mc -> mc.player == a.player && mc.getCameraEntity() == a.player
-                && !SchismPictureInPicture.hasImage(a.id), 100);
+        testAttackAndTypes(c, observer, a);
+        c.waitFor(mc -> hasPreviews(true, a, b, observer), 180);
+        screenshot(c, "schismata-all-player-rts");
+        clickPreviewTakeover(c, observer);
+        c.waitFor(mc -> mc.gui.screen() == null && mc.player == observer.player && hasPreviews(false, a, b), 180);
+        screenshot(c, "schismata-multi-view-hud");
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        clickPreviewTakeover(c, a);
+        c.waitFor(mc -> mc.gui.screen() == null && mc.player == a.player && mc.getCameraEntity() == a.player
+                && hasPreviews(false, b, observer), 180);
+        System.out.println("[SCHISM SMOKE] RTS showed all three live views; HUD excluded its active player; tile buttons directly took over current and other players");
         c.getInput().pressKey(InputConstants.KEY_Z);
         c.waitFor(mc -> mc.player == b.player && mc.getCameraEntity() == b.player
-                && SchismPictureInPicture.hasImage(a.id), 150);
+                && SchismPictureInPicture.hasImage(a.id) && SchismPictureInPicture.hasImage(observer.id)
+                && !SchismPictureInPicture.hasImage(b.id), 180);
         c.getInput().pressKey(InputConstants.KEY_F6);
         c.waitForScreen(dev.exocutor.tandem.ui.SwitchScreen.class);
         c.getInput().pressKey(InputConstants.KEY_ESCAPE);
         c.waitFor(mc -> mc.gui.screen() == null, 60);
+        c.runOnClient(mc -> Tandem.connect(Tandem.offline("SchismataFourth"), ProfileKeyPairManager.EMPTY_KEY_MANAGER, server));
+        c.waitFor(mc -> Tandem.sessions().size() == 4 && Tandem.sessions().stream().allMatch(Session::ready)
+                && mc.gui.screen() == null && hasPreviews(false, a, b, observer), 360);
+        Session fourth = c.computeOnClient(mc -> Tandem.active());
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.waitFor(mc -> hasPreviews(true, a, b, observer, fourth), 260);
+        screenshot(c, "schismata-four-players");
+        c.runOnClient(mc -> Tandem.disconnect(fourth));
+        c.waitFor(mc -> Tandem.sessions().size() == 3 && Tandem.active() == a, 160);
+        c.waitFor(mc -> hasPreviews(mc.gui.screen() instanceof SchismataRtsScreen,
+                mc.gui.screen() instanceof SchismataRtsScreen ? new Session[]{a,b,observer} : new Session[]{b,observer}), 180);
+        System.out.println("[SCHISM SMOKE] Additional player appeared in live HUD and RTS; disconnected player tile was removed");
         System.out.println("[SCHISM SMOKE] One client: RTS, concurrent movement, queued mining, observer, Z camera handoff");
         c.runOnClient(mc -> mc.disconnect(new net.minecraft.client.gui.screens.TitleScreen(), false));
         c.waitFor(mc -> mc.level == null && Tandem.sessions().isEmpty(), 100);
         publish("done", "true");
+    }
+
+    private static boolean hasPreviews(boolean tactical, Session... wanted) {
+        var ids = SchismPictureInPicture.visiblePreviews(tactical).stream()
+                .map(preview -> preview.id()).collect(java.util.stream.Collectors.toSet());
+        var expected = java.util.Arrays.stream(wanted).map(session -> session.id)
+                .collect(java.util.stream.Collectors.toSet());
+        return ids.equals(expected)
+                && expected.stream().allMatch(id -> SchismPictureInPicture.hasImage(id, tactical));
+    }
+
+    private static void clickPreviewTakeover(ClientGameTestContext c, Session target) {
+        c.runOnClient(mc -> {
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            int width = mc.getWindow().getGuiScaledWidth(), height = mc.getWindow().getGuiScaledHeight();
+            for (int y = 28; y < height - 30; y += 2) {
+                for (int x = Math.clamp(width / 3, 110, 183); x < width; x += 2) {
+                    if (!target.id.equals(screen.previewTakeControlAt(x, y))) continue;
+                    screen.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0)), false);
+                    return;
+                }
+            }
+            throw new AssertionError("Missing take-control button for " + target.user.getName());
+        });
+    }
+
+    private void testForegroundRts(ClientGameTestContext c, Session controller) {
+        var manual = c.computeOnClient(mc -> mc.player.input);
+        c.runOnClient(mc -> {
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            screen.mouseClicked(new MouseButtonEvent(12, 107, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0)), false);
+            if (!screen.selected().equals(java.util.Set.of(controller.id)))
+                throw new AssertionError("Could not select current player in RTS");
+            int width = mc.getWindow().getGuiScaledWidth(), height = mc.getWindow().getGuiScaledHeight();
+            for (int y = 34; y < height - 34; y += 4) {
+                for (int x = Math.clamp(width / 3, 110, 183) + 6; x < width - 4; x += 4) {
+                    BlockPos target = screen.pointedBlock(x, y);
+                    if (target == null || target.getY() != 184) continue;
+                    screen.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_RIGHT, 0)), false);
+                    if (!SchismataOrders.status(controller.id).startsWith("Queued: Move"))
+                        throw new AssertionError("RTS did not issue a movement order to the currently controlled player");
+                    SchismataOrders.stop(controller.id);
+                    if (!SchismataOrders.move(controller.id, new BlockPos(14,184,0), false)
+                            || !SchismataOrders.mine(controller.id, new BlockPos(16,184,0), true))
+                        throw new AssertionError("Foreground queue was rejected");
+                    return;
+                }
+            }
+            throw new AssertionError("RTS camera did not point to fixture floor");
+        });
+        try {
+            c.waitFor(mc -> mc.player == controller.player && controller.player.getX() > 4.4, 360);
+            c.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            c.waitFor(mc -> mc.gui.screen() == null && mc.player == controller.player && mc.player.input == manual
+                    && SchismataOrders.status(controller.id).startsWith("Paused"), 100);
+            c.waitTicks(12);
+            var stopped = c.computeOnClient(mc -> mc.player.position());
+            c.waitTicks(10);
+            c.runOnClient(mc -> {
+                if (mc.player.position().distanceTo(stopped) > 0.45)
+                    throw new AssertionError("Foreground AI kept walking after RTS closed");
+            });
+            c.getInput().pressKey(InputConstants.KEY_R);
+            c.waitForScreen(SchismataRtsScreen.class);
+            c.waitFor(mc -> mc.player == controller.player
+                    && SchismataOrders.status(controller.id).startsWith("Block removed"), 720);
+            System.out.println("[SCHISM SMOKE] Foreground RTS accepted mouse order, walked, paused on Escape and resumed queued mine after reopening");
+        } catch (Throwable failure) {
+            c.runOnClient(mc -> System.out.println("[SCHISM SMOKE] Controller " + controller.player.position()
+                    + " " + SchismataOrders.status(controller.id)));
+            throw failure;
+        }
+    }
+
+    private void testAttackAndTypes(ClientGameTestContext c, Session actor, Session otherPlayer) {
+        publish("prepare-combat", "private hostile and passive fixtures");
+        var hand = net.minecraft.world.entity.Mob.class;
+        var box = new net.minecraft.world.phys.AABB(12,182,-3,23,187,6);
+        c.waitFor(mc -> Files.exists(signals.resolve("combat-placed")) && actor.level.getEntitiesOfClass(hand, box).stream()
+                .anyMatch(m -> net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(m.getType()).getPath().equals("husk")), 260);
+        c.waitFor(mc -> SchismataOrders.events(actor.id).stream().anyMatch(s -> s.contains("damage")), 160);
+        c.getInput().pressKey(InputConstants.KEY_HOME);
+        c.getInput().pressKey(InputConstants.KEY_T);
+        c.waitTicks(4);
+        c.runOnClient(mc -> {
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            ((SchismataRtsScreen) mc.gui.screen()).mouseClicked(new MouseButtonEvent(12, 107,
+                    new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0)), false);
+            var dimension = actor.level.dimension().identifier().toString();
+            if (SchismataOrders.attack(actor.id, otherPlayer.player.getUUID(), dimension, false))
+                throw new AssertionError("Attack accepted a player");
+            var mob = actor.level.getEntitiesOfClass(hand, box).stream()
+                    .filter(m -> net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(m.getType()).getPath().equals("husk")).findFirst().orElseThrow();
+            clickFixture(c, screen, mob, null, 0);
+            if (!SchismataOrders.status(actor.id).startsWith("Queued: Attack"))
+                throw new AssertionError("Attack click did not queue a task");
+        });
+        c.waitFor(mc -> SchismataOrders.status(actor.id).startsWith("Target defeated"), 380);
+        c.runOnClient(mc -> {
+            var dim = actor.level.dimension().identifier().toString();
+            var sheep = net.minecraft.resources.Identifier.withDefaultNamespace("sheep");
+            if (SchismataOrders.attackType(actor.id, sheep, dim, false) != 2 || SchismataOrders.queue(actor.id).size() != 2)
+                throw new AssertionError("Typed mob order must queue exactly two matching sheep");
+        });
+        c.waitFor(mc -> SchismataOrders.queue(actor.id).isEmpty()
+                && SchismataOrders.status(actor.id).startsWith("Target defeated"), 520);
+        c.getInput().pressKey(InputConstants.KEY_HOME);
+        c.getInput().pressKey(InputConstants.KEY_M);
+        c.waitTicks(5);
+        c.runOnClient(mc -> {
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            clickFixture(c, screen, null, new BlockPos(16,184,2), 0x0040); // SDL_KMOD_LCTRL
+            if (SchismataOrders.queue(actor.id).size() != 2) throw new AssertionError("Ctrl+click did not queue both nearby dirt blocks");
+        });
+        c.waitFor(mc -> SchismataOrders.queue(actor.id).isEmpty()
+                && SchismataOrders.status(actor.id).startsWith("Block removed"), 520);
+        screenshot(c, "schismata-task-and-event-cards");
+        publish("verify-combat", "two exact dirt blocks; exact sheep; unrelated cow/sand untouched");
+        c.waitFor(mc -> Files.exists(signals.resolve("combat-verified")), 300);
+        System.out.println("[SCHISM SMOKE] Hostile mouse attack; exact sheep order excluded cow/player; typed Ctrl+click mined two matching blocks only; actor damage event recorded");
+    }
+
+    private static void clickFixture(ClientGameTestContext c, SchismataRtsScreen screen,
+            net.minecraft.world.entity.Mob mob, BlockPos block, int mods) {
+        var world = mob != null ? mob.position().add(0, mob.getBbHeight() * 0.5, 0)
+                : net.minecraft.world.phys.Vec3.atCenterOf(block).add(0,0.4,0);
+        var point = screen.projectWorld(world);
+        if (point != null) {
+            for (int ring = 0; ring <= 12; ring += 2) {
+                for (int dy = -ring; dy <= ring; dy += 2) {
+                    for (int dx = -ring; dx <= ring; dx += 2) {
+                        double x = point.x + dx, y = point.y + dy;
+                        boolean matches = mob != null ? screen.pointedAttackTarget(x,y) == mob
+                                : block.equals(screen.pointedBlock(x,y));
+                        if (!matches) continue;
+                        screen.mouseClicked(new MouseButtonEvent(x,y,
+                                new MouseButtonInfo(InputConstants.MOUSE_BUTTON_RIGHT, mods)), false);
+                        return;
+                    }
+                }
+            }
+        }
+        throw new AssertionError("Could not ray-select fixture " + (mob != null ? mob.getType() : block) + " at " + point);
     }
 
     private void testExisting(ClientGameTestContext c) {

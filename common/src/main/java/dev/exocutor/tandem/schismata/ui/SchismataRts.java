@@ -2,6 +2,7 @@ package dev.exocutor.tandem.schismata.ui;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.exocutor.tandem.Tandem;
+import dev.exocutor.tandem.SchismPictureInPicture;
 import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -37,7 +38,8 @@ public final class SchismataRts {
 
     public static CameraPose cameraFor(Camera camera) {
         Minecraft client = Minecraft.getInstance();
-        if (client == null || client.gameRenderer == null || client.gameRenderer.mainCamera() != camera || !isActive())
+        if (client == null || client.gameRenderer == null || client.gameRenderer.mainCamera() != camera
+                || SchismPictureInPicture.isCapturing() || !isActive())
             return null;
         return ((SchismataRtsScreen)client.gui.screen()).cameraPose();
     }

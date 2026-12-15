@@ -89,7 +89,43 @@ final class TacticalView {
         return new Vec3((result.x + 1) * width / 2, (1 - result.y) * height / 2, result.z);
     }
 
+    private record Ray(Vec3 from, Vec3 to) {}
+
     BlockHitResult point(double x, double y, int width, int height, boolean mine) {
+        Ray ray = screenRay(x, y, width, height);
+        if (ray == null) return null;
+        var hit = clip(ray, mine ? ClipContext.Block.OUTLINE : ClipContext.Block.COLLIDER);
+        BlockPos pos = hit.getBlockPos();
+        return hit.getType() == HitResult.Type.BLOCK && client.level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
+                ? hit : null;
+    }
+
+    net.minecraft.world.entity.Mob pointedMob(double x, double y, int width, int height) {
+        Ray ray = screenRay(x, y, width, height);
+        if (ray == null) return null;
+        var block = clip(ray, ClipContext.Block.COLLIDER);
+        Vec3 stop = block.getType() == HitResult.Type.BLOCK ? block.getLocation() : ray.to;
+        var box = new net.minecraft.world.phys.AABB(ray.from, stop).inflate(0.5);
+        double closest = ray.from.distanceToSqr(stop);
+        net.minecraft.world.entity.Mob candidate = null;
+        for (var mob : client.level.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, box,
+                dev.exocutor.tandem.api.SchismRuntime::isAttackableMob)) {
+            var contact = mob.getBoundingBox().inflate(0.10).clip(ray.from, stop);
+            if (contact.isEmpty()) continue;
+            double distance = ray.from.distanceToSqr(contact.get());
+            if (distance < closest) {
+                closest = distance;
+                candidate = mob;
+            }
+        }
+        return candidate;
+    }
+
+    private BlockHitResult clip(Ray ray, ClipContext.Block mode) {
+        return client.level.clip(new ClipContext(ray.from, ray.to, mode, ClipContext.Fluid.NONE, client.player));
+    }
+
+    private Ray screenRay(double x, double y, int width, int height) {
         if (width < 1 || height < 1 || client.level == null || client.player == null) return null;
         var camera = client.gameRenderer.mainCamera();
         if (!camera.isInitialized()) return null;
@@ -101,11 +137,7 @@ final class TacticalView {
         if (!Double.isFinite(ray.x) || ray.lengthSqr() < .5 || ray.y >= -.015) return null;
         double range = Math.clamp(client.options.getEffectiveRenderDistance() * 16.0, 48, 160);
         Vec3 origin = camera.position();
-        var hit = client.level.clip(new ClipContext(origin, origin.add(ray.scale(range)),
-                mine ? ClipContext.Block.OUTLINE : ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, client.player));
-        BlockPos pos = hit.getBlockPos();
-        return hit.getType() == HitResult.Type.BLOCK && client.level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
-                ? hit : null;
+        return new Ray(origin, origin.add(ray.scale(range)));
     }
 
     BlockPos movementTarget(BlockHitResult hit) {

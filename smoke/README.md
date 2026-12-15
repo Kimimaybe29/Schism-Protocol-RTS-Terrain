@@ -5,7 +5,7 @@
 ```powershell
 .\baritone-fork\build.ps1
 .\gradlew.bat :fabric:build
-.\smoke\run.ps1 -ProtocolJar '.\fabric\build\libs\schismata-protocol-fabric-0.1.1+26.3.jar' -BaritoneJar '.\libs\baritone-schismata-fabric.jar'
+.\smoke\run.ps1 -ProtocolJar '.\fabric\build\libs\schismata-protocol-fabric-0.1.2+26.3.jar' -BaritoneJar '.\libs\baritone-schismata-fabric.jar'
 ```
 
 脚本默认从 `D:\26.3` 读取同版本 Fabric 服务器启动器和运行库，把它们复制到 `build/smoke-*/server`。只在该临时副本设置 `127.0.0.1:25575`、允许测试夹具的离线身份、生成测试世界。可用 `-FabricServerSource`、`-Port` 改用另一套本地夹具。脚本不测试生产服务器设置。它使用 Fabric Loom 启动客户端；`-ManualLaunch` 是排查启动问题用的对照，不是安装流程。
@@ -13,9 +13,9 @@
 测试顺序：
 
 1. 三个会话分别真实登入，同一个客户端内打开 RTS。选中名单里的一个队员，右键实际点击地面；任务进入正确的队列。
-2. RTS 和普通 HUD 都验证队员小窗。确认实际世界画面连续出帧，并截图保留界面。
+2. RTS 和普通 HUD 都验证队员小窗。检查两名后台角色都分配了小窗、分别更新真实画面，并截图保留界面；切换时排除新前台角色。
 3. 两个后台角色分别执行不同目标的 Baritone 路线。拿回其中一个角色时自动移动暂停，切回操作角色后队列继续。另一个角色沿自己的路线绕障碍。
-4. 排在移动任务后的指定方块挖掘必须通过。前台操作角色观察两个后台角色，服务端再核对真实坐标和方块状态。
+4. 排在移动任务后的指定方块挖掘必须通过；前台玩家也通过 RTS 名单可接令，关闭 RTS 后还回原键盘输入并暂停，重新打开后续跑队列。前台操作角色观察两个后台角色，服务端再核对真实坐标和方块状态。
 5. 原版 Tandem 的 Z 接管、F6 界面、前台相机和小窗在切换后的绑定必须正确。关闭测试时让角色断开、游戏进程和隔离服务端正常退出。
 
 报告日志在每次 `build/smoke-*` 下；不把真实服务器日志或这里的完整运行日志打进发布包。

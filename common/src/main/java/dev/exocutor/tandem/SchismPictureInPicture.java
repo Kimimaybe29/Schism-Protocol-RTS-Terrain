@@ -10,10 +10,16 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.exocutor.tandem.mixin.SchismPipTargetAccess;
+import dev.exocutor.tandem.schismata.ui.SchismataRts;
 import net.minecraft.client.Camera;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.GlobalSettingsUniform;
 import net.minecraft.client.renderer.Lightmap;
@@ -23,24 +29,28 @@ import net.minecraft.client.renderer.fog.FogRenderer;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Vector4f;
-import java.util.Objects;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
- * A second world pass from a connected, non-active session's actual player and level.
+ * Bounded round-robin world passes from the visible roster of connected sessions.
  * No separate window, process, GPU readback, cached screenshot or input handoff.
  * Only mutated on the Minecraft render/client thread.
  */
 public final class SchismPictureInPicture {
-    private static final long MIN_NANOS = 160_000_000L;
+    // One extra world pass at most per frame, at most ~8.3 per second across the whole roster.
+    private static final long CAPTURE_INTERVAL_NS = 120_000_000L;
+    private static final long RETRY_INTERVAL_NS = 2_000_000_000L;
+    private static final int THUMBNAIL_LONG_EDGE = 384;
+    private static final int MAX_TILE_WIDTH = 174;
     private static final Vector4f CLEAR = new Vector4f(0, 0, 0, 1);
+    private static final Map<UUID, Frame> FRAMES = new HashMap<>();
 
     private static UUID wanted;
-    private static UUID imageOwner;
-    private static UUID failedOwner;
-    private static String imageName = "";
-    private static Camera camera;
-    private static TextureTarget image;
+    private static TextureTarget scratch;
     private static Lightmap lightmap;
     private static LightmapRenderStateExtractor lightExtractor;
     private static final LightmapRenderState lightState = new LightmapRenderState();
@@ -49,18 +59,15 @@ public final class SchismPictureInPicture {
     private static FogRenderer fog;
     private static CrossFrameResourcePool pool;
     private static long nextCapture;
+    private static int nextSource;
     private static long capturedFrames;
     private static boolean drawing;
 
     private SchismPictureInPicture() {}
 
+    /** Compatibility: changing emphasis never hides or pauses the other feeds. */
     public static void setTarget(UUID id) {
-        if (Objects.equals(wanted, id)) return;
         wanted = id;
-        imageOwner = null;
-        failedOwner = null;
-        nextCapture = 0;
-        camera = null;
     }
 
     public static UUID target() {
@@ -71,14 +78,118 @@ public final class SchismPictureInPicture {
         return capturedFrames;
     }
 
-    public static boolean hasImage(UUID id) {
-        return id != null && id.equals(wanted) && id.equals(imageOwner)
-                && image != null && image.getColorTextureView() != null && !drawing;
+    /** True while a suspended foreground renderer is drawing a teammate or current-player feed. */
+    public static boolean isCapturing() {
+        return drawing;
     }
 
-    /** Compose the world texture in a GUI rectangle, letterboxed without stretching the world. */
+    public static long capturedFrames(UUID id) {
+        return capturedFrames(id, false);
+    }
+
+    public static long capturedFrames(UUID id, boolean tactical) {
+        Frame frame = FRAMES.get(id);
+        return frame != null && current(frame, tactical) ? frame.completed : 0;
+    }
+
+    public static boolean hasImage(UUID id) {
+        return hasImage(id, false);
+    }
+
+    public static boolean hasImage(UUID id, boolean tactical) {
+        Frame frame = FRAMES.get(id);
+        return frame != null && !drawing && current(frame, tactical) && frame.valid;
+    }
+
+    private static boolean current(Frame frame, boolean tactical) {
+        return (tactical || frame.session != Tandem.active()) && frame.session.ready()
+                && frame.player == frame.session.player && frame.level == frame.session.level;
+    }
+
+    /** HUD scope: connected background sessions, in display order. */
+    public static List<Preview> visiblePreviews() {
+        return visiblePreviews(false);
+    }
+
+    /** Tactical scope also lists the current player: its feed remains first-person. */
+    public static List<Preview> visiblePreviews(boolean tactical) {
+        var sessions = Tandem.sessions();
+        var active = Tandem.active();
+        if (active == null) return List.of();
+        var result = new ArrayList<Preview>(sessions.size());
+        for (Session session : sessions) {
+            if ((!tactical && session == active) || !session.ready()) continue;
+            var preview = new Preview(session.id, session.user.getName());
+            if (session.id.equals(wanted)) result.addFirst(preview);
+            else result.add(preview);
+        }
+        return List.copyOf(result);
+    }
+
+    public record Preview(UUID id, String name) {}
+
+    public record Tile(Preview preview, int x, int y, int width, int height, int labelHeight) {
+        public boolean contains(double px, double py) {
+            return px >= x && px < x + width && py >= y && py < y + height;
+        }
+    }
+
+    /** Top-right packed grid. Use more columns or smaller tiles rather than dropping players. */
+    public static List<Tile> tiles(boolean tactical, int right, int top, int availableWidth, int availableHeight) {
+        List<Preview> visible = visiblePreviews(tactical);
+        if (visible.isEmpty() || availableWidth < 1 || availableHeight < 1) return List.of();
+        int count = visible.size();
+        Grid grid = bestGrid(count, availableWidth, availableHeight, 3, 11);
+        // Extremely dense views still show every feed. Let names overlay images where there
+        // is no room for a separate label line.
+        if (grid == null || grid.width < 25) {
+            Grid compact = bestGrid(count, availableWidth, availableHeight, 1, 0);
+            if (compact != null && (grid == null || compact.width > grid.width)) grid = compact;
+        }
+        if (grid == null) grid = bestGrid(count, availableWidth, availableHeight, 0, 0);
+        if (grid == null) return List.of(); // the viewport is physically too small for count pixels.
+        var result = new ArrayList<Tile>(count);
+        for (int i = 0; i < count; i++) {
+            int col = i % grid.columns, row = i / grid.columns;
+            result.add(new Tile(visible.get(i), right - grid.width - col * (grid.width + grid.gap),
+                    top + row * (grid.height + grid.gap), grid.width, grid.height, grid.labelHeight));
+        }
+        return List.copyOf(result);
+    }
+
+    private static Grid bestGrid(int count, int maxWidth, int maxHeight, int gap, int labelHeight) {
+        Grid best = null;
+        for (int columns = 1; columns <= count; columns++) {
+            int rows = 1 + (count - 1) / columns;
+            int imageRoom = (maxHeight - (rows - 1) * gap) / rows - labelHeight;
+            if (imageRoom < 1) continue;
+            int width = Math.min(MAX_TILE_WIDTH, Math.min((maxWidth - (columns - 1) * gap) / columns,
+                    (imageRoom * 16 + 15) / 9));
+            if (width < 1) continue;
+            int height = labelHeight + Math.max(1, width * 9 / 16);
+            // Prefer the larger picture, and a single right-hand column on equal fits.
+            if (best == null || width > best.width)
+                best = new Grid(columns, width, height, gap, labelHeight);
+        }
+        return best;
+    }
+
+    private record Grid(int columns, int width, int height, int gap, int labelHeight) {}
+
+    /** Compatibility: draw the emphasized feed, if it is currently a background session. */
     public static boolean draw(GuiGraphicsExtractor gui, int x, int y, int width, int height) {
-        if (width <= 0 || height <= 0 || !hasImage(wanted)) return false;
+        return draw(wanted, gui, x, y, width, height);
+    }
+
+    /** Compose an actual world texture, letterboxed without stretching it. */
+    public static boolean draw(UUID id, GuiGraphicsExtractor gui, int x, int y, int width, int height) {
+        return draw(id, false, gui, x, y, width, height);
+    }
+
+    private static boolean draw(UUID id, boolean tactical, GuiGraphicsExtractor gui,
+                                int x, int y, int width, int height) {
+        if (width <= 0 || height <= 0 || !hasImage(id, tactical)) return false;
+        TextureTarget image = FRAMES.get(id).thumbnail;
         float scale = Math.min((float) width / image.width, (float) height / image.height);
         int fittedW = Math.max(1, Math.min(width, Math.round(image.width * scale)));
         int fittedH = Math.max(1, Math.min(height, Math.round(image.height * scale)));
@@ -91,73 +202,122 @@ public final class SchismPictureInPicture {
         return true;
     }
 
+    public static void drawTile(GuiGraphicsExtractor gui, Font font, Tile tile, boolean tactical) {
+        int x = tile.x, y = tile.y, width = tile.width, height = tile.height;
+        int labelHeight = tile.labelHeight;
+        UUID id = tile.preview.id;
+        gui.fill(x, y, x + width, y + height, 0xEC141E1B);
+        boolean live = draw(id, tactical, gui, x, y + labelHeight, width, height - labelHeight);
+        gui.outline(x, y, width, height, id.equals(wanted) ? 0xFFE5C47C : 0xFF40504B);
+        if (height >= 10 && width >= 12) {
+            int labelY = labelHeight > 0 ? y : y + height - 10;
+            if (labelHeight == 0) gui.fill(x + 1, labelY, x + width - 1, y + height - 1, 0xC2141E1B);
+            gui.text(font, compactName(font, tile.preview.name, width - 6), x + 3, labelY + 1,
+                    id.equals(wanted) ? 0xFFE5C47C : 0xFFE6F2EF, true);
+        }
+        if (!live && height - labelHeight >= 14) {
+            String wait = Component.translatable("schismata.preview.wait").getString();
+            if (font.width(wait) <= width - 4)
+                gui.centeredText(font, wait, x + width / 2,
+                        y + labelHeight + (height - labelHeight - 8) / 2, 0xFF96A69F);
+        }
+    }
+
+    private static String compactName(Font font, String name, int width) {
+        if (font.width(name) <= width) return name;
+        String dots = "...";
+        int budget = width - font.width(dots);
+        // Keep distinguishing suffixes such as SchismA1 vs SchismA2 even on small tiles.
+        if (budget < 8) return font.plainSubstrByWidth(name, width, true);
+        int prefix = budget * 2 / 5;
+        return font.plainSubstrByWidth(name, prefix) + dots + font.plainSubstrByWidth(name, budget - prefix, true);
+    }
+
+    // Called after Minecraft extracts its ordinary HUD, not over menus or other HUD overlays.
     public static void drawPinnedHud(GameRenderer renderer) {
-        if (!hasImage(wanted)) return;
         Minecraft mc = Tandem.client();
         if (mc.gui.screen() != null || mc.gui.overlay() != null || mc.gui.hud.isHidden() || mc.level == null) return;
-        int gameWidth = mc.getWindow().getGuiScaledWidth();
-        int gameHeight = mc.getWindow().getGuiScaledHeight();
-        int width = Math.min(170, gameWidth / 3);
-        int height = Math.min(gameHeight / 3, Math.round((float) width * image.height / image.width));
-        if (width < 64 || height < 36) return;
-        int x = gameWidth - width - 6;
-        int y = 18;
+        int gameWidth = mc.getWindow().getGuiScaledWidth(), gameHeight = mc.getWindow().getGuiScaledHeight();
+        int top = 6;
+        var tiles = tiles(false, gameWidth - 6, top, gameWidth * 2 / 5, gameHeight - Math.max(38, gameHeight / 6) - top);
+        if (tiles.isEmpty()) return;
         var gui = new GuiGraphicsExtractor(mc, renderer.gameRenderState().guiRenderState, 0, 0);
         gui.nextStratum();
-        gui.fill(x - 1, y - 12, x + width + 1, y + height + 1, 0xC2192029);
-        draw(gui, x, y, width, height);
-        gui.text(mc.font, "LIVE  " + imageName, x + 3, y - 10, 0xFFD0F0D8, true);
+        for (var tile : tiles) drawTile(gui, mc.font, tile, false);
     }
 
     public static void capture(GameRenderer renderer, DeltaTracker delta) {
-        if (wanted == null || drawing || wanted.equals(failedOwner) || Tandem.inBackground()) return;
+        if (drawing || Tandem.inBackground()) return;
         Minecraft mc = Tandem.client();
-        if (!mc.isGameLoadFinished() || mc.player == null || mc.level == null || mc.gui.overlay() != null) return;
-        Session source = null;
-        for (Session candidate : Tandem.sessions()) {
-            if (wanted.equals(candidate.id) && candidate != Tandem.active() && candidate.ready()) {
-                source = candidate;
-                break;
+        var active = Tandem.active();
+        var sources = new ArrayList<Session>();
+        boolean tactical = SchismataRts.isActive();
+        if (active != null && mc.isGameLoadFinished() && mc.player != null && mc.level != null) {
+            for (Session candidate : Tandem.sessions()) {
+                if ((tactical || candidate != active) && candidate.ready()) sources.add(candidate);
             }
         }
-        if (source == null) {
-            imageOwner = null;
+        FRAMES.values().removeIf(frame -> {
+            if (current(frame, tactical) && sources.contains(frame.session)) return false;
+            frame.close();
+            return true;
+        });
+        if (sources.isEmpty()) {
+            nextSource = 0;
+            nextCapture = 0;
+            if (scratch != null) scratch.destroyBuffers();
+            scratch = null;
             return;
         }
+        if (mc.gui.overlay() != null || (!tactical && (mc.gui.screen() != null || mc.gui.hud.isHidden()))) return;
         RenderTarget main = renderer.mainRenderTarget();
         if (main.width < 1 || main.height < 1 || main.width != mc.getWindow().getWidth()
                 || main.height != mc.getWindow().getHeight()) return; // foreground will resize first.
         long now = System.nanoTime();
-        if (now < nextCapture) return;
-        nextCapture = now + MIN_NANOS;
+        if (nextCapture != 0 && now - nextCapture < 0) return;
+        for (int i = 0; i < sources.size(); i++) {
+            int index = (nextSource + i) % sources.size();
+            Session selected = sources.get(index);
+            Frame frame = FRAMES.computeIfAbsent(selected.id, ignored -> new Frame(selected));
+            if (frame.retryAt != 0 && now - frame.retryAt < 0) continue;
+            nextSource = (index + 1) % sources.size();
+            nextCapture = now + CAPTURE_INTERVAL_NS;
+            captureFrame(renderer, delta, mc, main, selected, frame);
+            return;
+        }
+    }
 
-        final Session selected = source;
+    private static void captureFrame(GameRenderer renderer, DeltaTracker delta, Minecraft mc,
+                                     RenderTarget main, Session selected, Frame frame) {
         final var activeLevel = mc.level;
         drawing = true;
         try {
             allocate(renderer, mc, main);
-            Tandem.inSession(selected, () -> renderSession(renderer, mc, selected, activeLevel, delta, main));
-            if (imageOwner == null) Tandem.LOG.debug("Schismata live preview rendered from {}", selected.user.getName());
-            imageOwner = selected.id;
-            imageName = selected.user.getName();
+            frame.sizeFor(main);
+            Tandem.inSession(selected, () -> renderSession(renderer, mc, selected, activeLevel, delta, main, frame));
+            if (frame.completed == 0) Tandem.LOG.debug("Schismata live preview rendered from {}", selected.user.getName());
+            frame.valid = true;
+            frame.retryAt = 0;
+            frame.completed++;
             capturedFrames++;
         } catch (RuntimeException failure) {
-            imageOwner = null;
-            failedOwner = selected.id;
-            Tandem.LOG.warn("Schismata live preview unavailable; foreground rendering restored", failure);
+            frame.valid = false;
+            if (frame.retryAt == 0) Tandem.LOG.warn("Schismata live preview unavailable for {}; foreground rendering restored",
+                    selected.user.getName(), failure);
+            frame.retryAt = System.nanoTime() + RETRY_INTERVAL_NS;
         } finally {
             drawing = false;
         }
     }
 
     private static void allocate(GameRenderer renderer, Minecraft mc, RenderTarget main) {
-        // Session renderer and its retained attachments are window-sized. Keep this
-        // low-frequency pass size-compatible rather than resizing a teammate's renderer.
-        if (image == null)
-            image = new TextureTarget("Schismata teammate view", main.width, main.height,
+        // RenderContext includes window-size attachments. Share one compatible world render
+        // target across sessions; retain only small color textures, not full-depth targets.
+        if (scratch == null)
+            scratch = new TextureTarget("Schismata preview scratch", main.width, main.height,
                     GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
-        else if (image.width != main.width || image.height != main.height)
-            image.resize(main.width, main.height);
+        else if (scratch.width != main.width || scratch.height != main.height)
+            scratch.resize(main.width, main.height);
         if (lightmap == null) {
             lightmap = new Lightmap();
             lightExtractor = new LightmapRenderStateExtractor(renderer, mc);
@@ -168,15 +328,48 @@ public final class SchismPictureInPicture {
         }
     }
 
+    private static final class Frame {
+        final Session session;
+        final ClientLevel level;
+        final LocalPlayer player;
+        final Camera camera = new Camera();
+        TextureTarget thumbnail;
+        boolean valid;
+        long retryAt;
+        long completed;
+
+        Frame(Session session) {
+            this.session = session;
+            level = session.level;
+            player = session.player;
+        }
+
+        void sizeFor(RenderTarget main) {
+            float scale = Math.min(1f, (float) THUMBNAIL_LONG_EDGE / Math.max(main.width, main.height));
+            int width = Math.max(1, Math.round(main.width * scale)), height = Math.max(1, Math.round(main.height * scale));
+            if (thumbnail == null) {
+                thumbnail = new TextureTarget("Schismata preview " + session.user.getName(),
+                        width, height, GpuFormat.RGBA8_UNORM, null);
+            } else if (thumbnail.width != width || thumbnail.height != height) {
+                valid = false;
+                thumbnail.resize(width, height);
+            }
+        }
+
+        void close() {
+            if (thumbnail != null) thumbnail.destroyBuffers();
+        }
+    }
+
     private static void renderSession(GameRenderer renderer, Minecraft mc, Session selected,
-                                      net.minecraft.client.multiplayer.ClientLevel activeLevel,
-                                      DeltaTracker delta, RenderTarget main) {
+                                      ClientLevel activeLevel,
+                                      DeltaTracker delta, RenderTarget main, Frame frame) {
         if (mc.level != selected.level || mc.player != selected.player
                 || mc.levelRenderer != selected.render.renderer || mc.levelExtractor != selected.render.extractor)
             throw new IllegalStateException("preview render session did not bind");
         selected.render.resize(mc);
         var access = (SchismPipRendererAccess) renderer;
-        if (camera == null) camera = new Camera();
+        Camera camera = frame.camera;
         var cameraPrevious = access.schism$pipCamera(camera);
         var lightPrevious = access.schism$pipLightmap(lightmap);
         var priorProjection = RenderSystem.getProjectionMatrixBuffer();
@@ -185,10 +378,13 @@ public final class SchismPictureInPicture {
         var gs = renderer.gameRenderState();
         boolean previousWorldRendering = gs.shouldRenderLevel;
         var foregroundTextures = Attachments.of(main);
+        var cameraType = mc.options.getCameraType();
         try {
+            // Do not inherit F5 or the tactical camera's pose into a first-person feed.
+            mc.options.setCameraType(CameraType.FIRST_PERSON);
             // SkyRenderer and some features retain a reference to the original
             // main target. Keep its identity stable; redirect only textures.
-            Attachments.of(image).bind(main);
+            Attachments.of(scratch).bind(main);
             renderer.setLevel(selected.level);
             boolean newSubject = camera.entity() != selected.player;
             camera.setEntity(selected.player);
@@ -200,6 +396,8 @@ public final class SchismPictureInPicture {
             var state = selected.render.state;
             CameraRenderState cameraState = state.cameraRenderState;
             camera.extractRenderState(cameraState, delta);
+            if (!cameraState.isFirstPerson || camera.isDetached() || camera.entity() != selected.player)
+                throw new IllegalStateException("preview camera is not attached first-person for its session");
             cameraState.fogType = camera.getFluidInCamera();
             cameraState.fogData = fog.setupFog(camera, mc.options.getEffectiveRenderDistance(), delta, 0f, selected.level);
             float partial = delta.getGameTimeDeltaPartialTick(false);
@@ -208,7 +406,7 @@ public final class SchismPictureInPicture {
             }
 
             RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
-                    image.getColorTexture(), CLEAR, image.getDepthTexture(), 0.0);
+                    scratch.getColorTexture(), CLEAR, scratch.getDepthTexture(), 0.0);
             lightExtractor.tick();
             lightExtractor.extract(lightState, 1.0f);
             lightmap.render(lightState);
@@ -225,8 +423,12 @@ public final class SchismPictureInPicture {
             mc.levelRenderer.endFrame();
             fog.endFrame();
             pool.endFrame();
+            // Vanilla screen-quad blit scales GPU-side; no screenshot or CPU readback.
+            RenderSystem.getDevice().createCommandEncoder().clearColorTexture(frame.thumbnail.getColorTexture(), CLEAR);
+            scratch.blitAndBlendToTexture(frame.thumbnail.getColorTextureView(), null);
         } finally {
             foregroundTextures.bind(main);
+            mc.options.setCameraType(cameraType);
             gs.shouldRenderLevel = previousWorldRendering;
             access.schism$pipCamera(cameraPrevious);
             access.schism$pipLightmap(lightPrevious);
@@ -238,13 +440,17 @@ public final class SchismPictureInPicture {
 
     public static void close() {
         setTarget(null);
-        if (image != null) image.destroyBuffers();
+        FRAMES.values().forEach(Frame::close);
+        FRAMES.clear();
+        if (scratch != null) scratch.destroyBuffers();
+        nextCapture = 0;
+        nextSource = 0;
         if (lightmap != null) lightmap.close();
         if (globals != null) globals.close();
         if (projection != null) projection.close();
         if (fog != null) fog.close();
         if (pool != null) pool.close();
-        image = null;
+        scratch = null;
         lightmap = null;
         globals = null;
         projection = null;

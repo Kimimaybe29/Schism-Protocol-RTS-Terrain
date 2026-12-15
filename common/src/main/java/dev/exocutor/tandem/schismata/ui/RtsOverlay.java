@@ -2,6 +2,8 @@ package dev.exocutor.tandem.schismata.ui;
 
 import dev.exocutor.tandem.SchismPictureInPicture;
 import dev.exocutor.tandem.schismata.SchismataOrders;
+import java.util.List;
+import java.util.UUID;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
@@ -10,16 +12,47 @@ import net.minecraft.world.phys.Vec3;
 final class RtsOverlay {
     private static final int GOLD = 0xffe5c47c, BEIGE = 0xffeee6d1, TEAL = 0xff76d8bf, DIM = 0xff96a69f,
             EDGE = 0xff40504b, DARK = 0xec141e1b, LIGHT = 0xac32433c;
-    static int insetW(SchismataRtsScreen s) { return Math.clamp((s.w()-s.panel())/3, 78, 174); }
-    static int insetH(SchismataRtsScreen s) { return insetW(s) * 9 / 16; }
-    static int insetX(SchismataRtsScreen s) { return s.w() - insetW(s) - 8; }
-    static int insetY() { return SchismataRtsScreen.HEADER + 14; }
-
-    static boolean overInset(SchismataRtsScreen s, double x, double y) {
-        return SchismPictureInPicture.target() != null && x >= insetX(s)-3
-                && y >= insetY()-11 && y <= insetY()+insetH(s)+3;
+    private static List<SchismPictureInPicture.Tile> previewTiles(SchismataRtsScreen s) {
+        int worldWidth = s.w() - s.panel() - 12;
+        int y = SchismataRtsScreen.HEADER + 5;
+        return SchismPictureInPicture.tiles(true, s.w() - 6, y,
+                Math.min(worldWidth, Math.max(116, worldWidth * 3 / 5)),
+                s.h() - SchismataRtsScreen.FOOTER - y - 4);
     }
 
+    static boolean overInset(SchismataRtsScreen s, double x, double y) {
+        for (var tile : previewTiles(s))
+            if (tile.contains(x, y)) return true;
+        return false;
+    }
+
+    static UUID takeControlAt(SchismataRtsScreen s, double x, double y) {
+        for (var tile : previewTiles(s))
+            if (takeButton(tile).contains(x, y)) return tile.preview().id();
+        return null;
+    }
+
+    private static Button takeButton(SchismPictureInPicture.Tile tile) {
+        int pad = tile.width() >= 8 && tile.height() >= 8 ? 2 : 0;
+        int w = Math.min(68, tile.width() - pad * 2);
+        int h = Math.max(1, Math.min(13, tile.height() - tile.labelHeight() - pad));
+        return new Button(tile.x() + tile.width() - w - pad, tile.y() + tile.height() - h - pad, w, h);
+    }
+
+    private static void drawTakeButton(GuiGraphicsExtractor g, Font f, Button button, int mouseX, int mouseY) {
+        boolean hover = button.contains(mouseX, mouseY);
+        g.fill(button.x, button.y, button.x + button.w, button.y + button.h, hover ? 0xFF406C59 : 0xEC243D32);
+        g.outline(button.x, button.y, button.w, button.h, hover ? GOLD : TEAL);
+        if (button.h >= 10 && button.w >= 10) {
+            String name = Component.translatable("schismata.preview.take_control").getString();
+            if (f.width(name) > button.w - 4) name = ">";
+            g.centeredText(f, name, button.x + button.w / 2, button.y + (button.h - 8) / 2, BEIGE);
+        }
+    }
+
+    private record Button(int x, int y, int w, int h) {
+        boolean contains(double px, double py) { return px >= x && px < x + w && py >= y && py < y + h; }
+    }
     static void draw(SchismataRtsScreen s, GuiGraphicsExtractor g, Font f, int mouseX, int mouseY) {
         int w = s.w(), h = s.h(), panel = s.panel();
         g.enableScissor(panel+1, SchismataRtsScreen.HEADER, w, h-SchismataRtsScreen.FOOTER);
@@ -78,27 +111,17 @@ final class RtsOverlay {
             String name=f.plainSubstrByWidth(u.name(),panel-19-(pinned?8:0));
             g.text(f,name,8,y+2,BEIGE);
             if (pinned) g.text(f,"◆",panel-13,y+2,GOLD);
-            String state = active ? Component.translatable("schismata.unit.manual").getString()
-                    : !u.ready() ? Component.translatable("schismata.unit.offline").getString()
+            String state = !u.ready() ? Component.translatable("schismata.unit.offline").getString()
                     : !inWorld ? Component.translatable("schismata.unit.other_world").getString()
                     : SchismataOrders.status(u.id());
-            if (state == null || state.isBlank()) state=Component.translatable("schismata.unit.idle").getString();
+            if (state == null || state.isBlank()) state=Component.translatable(active ? "schismata.unit.current" : "schismata.unit.idle").getString();
             g.text(f,f.plainSubstrByWidth(state,panel-16),8,y+12,color);
         }
 
-        if (SchismPictureInPicture.target() != null) {
-            int x=insetX(s), y=insetY(), iw=insetW(s), ih=insetH(s);
-            String name=s.roster().stream().filter(p->p.id().equals(SchismPictureInPicture.target()))
-                    .map(p->p.name()).findFirst().orElse("—");
-            g.fill(x-2,y-11,x+iw+2,y+ih+2,DARK);
-            g.text(f,f.plainSubstrByWidth(Component.translatable("schismata.preview",name).getString(),iw-3),x,y-9,BEIGE);
-            if (!SchismPictureInPicture.draw(g,x,y,iw,ih)) {
-                g.fill(x,y,x+iw,y+ih,0xff101613);
-                g.centeredText(f,Component.translatable("schismata.preview.wait"),x+iw/2,y+ih/2-4,DIM);
-            }
-            g.outline(x-1,y-1,iw+2,ih+2,EDGE);
+        for (var tile : previewTiles(s)) {
+            SchismPictureInPicture.drawTile(g, f, tile, true);
+            drawTakeButton(g, f, takeButton(tile), mouseX, mouseY);
         }
-
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h,DARK);
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h-SchismataRtsScreen.FOOTER+1,EDGE);
         Component notice = s.notice();

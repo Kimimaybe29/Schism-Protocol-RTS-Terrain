@@ -106,7 +106,6 @@ public final class Tandem {
     public static void clearTaskInput(Session target) {
         requireClientThread();
         target.taskInput.reset();
-        target.taskMining.cancel();
     }
 
     /** A deliberately narrow compatibility hook; callbacks must not retain or asynchronously use the singleton. */
@@ -168,24 +167,63 @@ public final class Tandem {
     }
 
     public static void inSession(Session session, Runnable task) {
+        requireClientThread();
         if (session.closed) return;
         Session previous = context == null ? active : context;
         if (previous == session) {
-            task.run();
-            capture(session);
+            Throwable primary = null;
+            try {
+                task.run();
+            } catch (RuntimeException | Error failure) {
+                primary = failure;
+                throw failure;
+            } finally {
+                rethrowCleanup(primary, cleanup(primary, () -> {
+                    if (!session.closed) capture(session);
+                }));
+            }
             return;
         }
         if (previous != null) capture(previous);
         Session oldContext = context;
-        context = session;
-        bind(session);
+        Throwable primary = null;
+        boolean bound = false;
         try {
+            context = session;
+            bind(session);
+            bound = true;
             task.run();
+        } catch (RuntimeException | Error failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            capture(session);
-            context = oldContext;
-            if (previous != null) bind(previous);
+            // Even a partial bind or failed capture must not strand the visible client in this scope.
+            Throwable failure = primary;
+            try {
+                if (bound && !session.closed) failure = cleanup(failure, () -> capture(session));
+            } finally {
+                context = oldContext;
+                if (previous != null && !previous.closed)
+                    failure = cleanup(failure, () -> bind(previous));
+            }
+            rethrowCleanup(primary, failure);
         }
+    }
+
+    private static Throwable cleanup(Throwable prior, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | Error failure) {
+            if (prior == null) return failure;
+            if (prior != failure) prior.addSuppressed(failure);
+        }
+        return prior;
+    }
+
+    private static void rethrowCleanup(Throwable primary, Throwable failure) {
+        if (primary != null || failure == null) return;
+        if (failure instanceof RuntimeException exception) throw exception;
+        throw (Error) failure;
     }
 
     public static void trackCurrent() {

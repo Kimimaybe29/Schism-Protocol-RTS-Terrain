@@ -77,7 +77,7 @@ public final class SchismRuntime {
         return target != null && Tandem.applyTaskInput(target, input);
     }
 
-    /** Relinquishes automation immediately (also on current players; does not clear physical keys). */
+    /** Clear the movement lease only, without touching physical keys or an independent mining lease. */
     public static void clear(UUID id) {
         requireThread();
         var target = find(id);

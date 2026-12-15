@@ -2,6 +2,7 @@ package dev.exocutor.tandem.api;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -12,6 +13,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.core.BlockPos;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.world.entity.Entity;
 
 /**
  * Exp02: drive genuine Tandem sessions without creating a window, client, connection or player.
@@ -31,12 +33,16 @@ public final class SchismRuntime {
     public static final List<Consumer<UUID>> BEFORE_RTS_FOREGROUND_TICK = new CopyOnWriteArrayList<>();
 
     public enum MineResult { RUNNING, DONE, OUT_OF_REACH, BLOCKED }
+    public enum AttackResult { RUNNING, DONE, OUT_OF_REACH, BLOCKED, LOST }
 
     private SchismRuntime() {}
 
     public record PlayerSnapshot(UUID id, String name, String dimension, double x, double y, double z,
             float yaw, float pitch, boolean ready, boolean selected, boolean onGround,
-            boolean horizontalCollision, long ticks) {}
+            boolean horizontalCollision, long ticks, float health) {}
+
+    public record AttackTargetSnapshot(UUID id, String name, String dimension, double x, double y,
+            double z, boolean alive) {}
 
     /**
      * Requested buttons and optional view angles, applied during that player's next vanilla tick.
@@ -110,6 +116,34 @@ public final class SchismRuntime {
         if (s != null) Tandem.cancelTaskMine(s);
     }
 
+    /** UI eligibility for explicit selection; does not override actor-specific reach, vision or team checks. */
+    public static boolean isAttackableMob(Entity entity) {
+        requireThread();
+        return Tandem.isAttackableMob(entity);
+    }
+
+    /** Describe an explicitly named mob in this player's tracked world without exposing an Entity. */
+    public static Optional<AttackTargetSnapshot> attackTarget(UUID actor, UUID entity) {
+        requireThread();
+        Objects.requireNonNull(entity);
+        var s = find(actor);
+        return s == null ? Optional.empty() : Tandem.taskAttackTarget(s, entity);
+    }
+
+    /** Renew a short vanilla melee lease for exactly one UUID. DONE means observed dead, not necessarily by us. */
+    public static AttackResult attack(UUID actor, UUID entity) {
+        requireThread();
+        Objects.requireNonNull(entity);
+        var s = find(actor);
+        return s == null ? AttackResult.BLOCKED : Tandem.requestTaskAttack(s, entity);
+    }
+
+    public static void cancelAttack(UUID actor) {
+        requireThread();
+        var s = find(actor);
+        if (s != null) Tandem.cancelTaskAttack(s);
+    }
+
     /** Borrow the foreground Minecraft object during a synchronous background task only.
      * Never retain it or call it from async code; only the borrowed view's concrete player/world may be retained. */
     public static boolean withBackgroundSession(UUID id, Consumer<Minecraft> callback) {
@@ -154,7 +188,8 @@ public final class SchismRuntime {
             live == null ? Double.NaN : live.getX(), live == null ? Double.NaN : live.getY(),
             live == null ? Double.NaN : live.getZ(), live == null ? 0 : live.getYRot(),
             live == null ? 0 : live.getXRot(), session.ready() && live != null && live.isAlive(), selected,
-            live != null && live.onGround(), live != null && live.horizontalCollision, session.logicalTicks());
+            live != null && live.onGround(), live != null && live.horizontalCollision, session.logicalTicks(),
+            live == null ? 0.0f : live.getHealth());
     }
 
     private static Session find(UUID id) {

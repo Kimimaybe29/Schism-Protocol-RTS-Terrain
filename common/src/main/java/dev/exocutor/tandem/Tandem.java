@@ -5,6 +5,8 @@ import dev.exocutor.tandem.api.TandemApi;
 import dev.exocutor.tandem.api.SchismRuntime;
 import dev.exocutor.tandem.api.SchismRuntime.TaskInput;
 import dev.exocutor.tandem.api.SchismRuntime.MineResult;
+import dev.exocutor.tandem.api.SchismRuntime.AttackResult;
+import dev.exocutor.tandem.api.SchismRuntime.AttackTargetSnapshot;
 import net.minecraft.core.BlockPos;
 import java.util.function.Consumer;
 import dev.exocutor.tandem.mixin.*;
@@ -36,6 +38,7 @@ import net.minecraft.network.protocol.login.LoginProtocols;
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
 import net.minecraft.server.network.EventLoopGroupHolder;
 import net.minecraft.util.Util;
+import net.minecraft.world.entity.Entity;
 import org.slf4j.Logger;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.resources.Identifier;
@@ -97,7 +100,32 @@ public final class Tandem {
     }
 
     public static MineResult requestTaskMine(Session target, BlockPos pos) {
-        return canAutomateTask(target) ? target.taskMining.request(target, pos) : MineResult.BLOCKED;
+        if (!canAutomateTask(target)) return MineResult.BLOCKED;
+        var result = target.taskMining.request(target, pos);
+        if (result == MineResult.RUNNING) target.taskCombat.cancel();
+        return result;
+    }
+
+    public static AttackResult requestTaskAttack(Session actor, UUID entityId) {
+        if (!canAutomateTask(actor)) return AttackResult.BLOCKED;
+        var result = actor.taskCombat.request(actor, entityId);
+        if (result == AttackResult.RUNNING) cancelTaskMine(actor);
+        return result;
+    }
+
+    public static void cancelTaskAttack(Session actor) {
+        requireClientThread();
+        actor.taskCombat.cancel();
+    }
+
+    public static boolean isAttackableMob(Entity entity) {
+        requireClientThread();
+        return SessionCombat.attackableMob(entity);
+    }
+
+    public static Optional<AttackTargetSnapshot> taskAttackTarget(Session actor, UUID entityId) {
+        requireClientThread();
+        return SessionCombat.describe(actor, entityId);
     }
 
     public static void cancelTaskMine(Session target) {
@@ -157,6 +185,7 @@ public final class Tandem {
 
     private static void clearForegroundAutomation(Session s) {
         s.taskInput.reset();
+        s.taskCombat.cancel();
         clearForegroundInput(s);
         if (isBoundForeground(s)) {
             s.taskMining.cancel();
@@ -198,8 +227,10 @@ public final class Tandem {
             original.run();
         }
 
-        if (s == active && s.player == player && canAutomateTask(s)) s.taskMining.tick(s);
-        else if (s == active) clearForegroundAutomation(s);
+        if (s == active && s.player == player && canAutomateTask(s)) {
+            s.taskMining.tick(s);
+            s.taskCombat.tick(s);
+        } else if (s == active) clearForegroundAutomation(s);
     }
 
     /** Retain the order's input for vanilla's own ServerboundPlayerInput packet as well as physics. */
@@ -426,6 +457,7 @@ public final class Tandem {
     private static void release(Session session) {
         clearForegroundInput(session);
         session.taskInput.reset();
+        session.taskCombat.cancel();
         session.taskMining.cancel();
         session.taskMining.stopInScope(session);
         if (session.player != null) {
@@ -485,6 +517,7 @@ public final class Tandem {
         bind(target);
         // Manual takeover wins. Stop climbing, movement and mining from any prior lease first.
         target.taskInput.reset();
+        target.taskCombat.cancel();
         target.taskMining.cancel();
         target.taskMining.stopInScope(target);
         target.player.setSprinting(false);
@@ -536,6 +569,7 @@ public final class Tandem {
                     s.level.update();
                     s.level.tickEntities();
                     s.taskMining.tick(s);
+                    s.taskCombat.tick(s);
                     s.level.tick(() -> true);
                     s.player.sendChanges();
                     s.player.connection.send(ServerboundClientTickEndPacket.INSTANCE);
@@ -553,6 +587,7 @@ public final class Tandem {
         session.closed = true;
         clearForegroundInput(session);
         session.taskInput.reset();
+        session.taskCombat.cancel();
         session.taskMining.disconnect();
         if (session.connection != null) {
             CONNECTIONS.remove(session.connection);
@@ -589,6 +624,7 @@ public final class Tandem {
                 s.closed = true;
                 clearForegroundInput(s);
                 s.taskInput.reset();
+                s.taskCombat.cancel();
                 s.taskMining.disconnect();
                 if (s.connection != null) s.connection.disconnect(Component.translatable("disconnect.quitting"));
                 s.render.close();

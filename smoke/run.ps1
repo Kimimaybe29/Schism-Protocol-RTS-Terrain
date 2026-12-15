@@ -1,0 +1,194 @@
+param(
+    [Parameter(Mandatory=$true)][string]$ProtocolJar,
+    [string]$BaritoneJar,
+    [string]$FabricServerSource='D:\26.3',
+    [string]$JavaHome='C:\Program Files\Zulu\zulu-25',
+    [int]$Port=25575,
+    [switch]$ManualLaunch
+)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$java=Join-Path $JavaHome 'bin/java.exe'
+$javac=Join-Path $JavaHome 'bin/javac.exe'
+$jar=Join-Path $JavaHome 'bin/jar.exe'
+$launcher='fabric-server-mc.26.3-loader.0.20.1-launcher.1.1.2.jar'
+$root=(New-Item -ItemType Directory -Force -Path (Join-Path $repo ('build/smoke-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')))).FullName
+$world=(New-Item -ItemType Directory -Path (Join-Path $root 'server')).FullName
+$game=(New-Item -ItemType Directory -Path (Join-Path $root 'client')).FullName
+$signals=(New-Item -ItemType Directory -Path (Join-Path $root 'signals')).FullName
+$tmp=(New-Item -ItemType Directory -Path (Join-Path $game 'tmp')).FullName
+$classes=(New-Item -ItemType Directory -Path (Join-Path $root 'classes')).FullName
+$protocol=(Resolve-Path -LiteralPath $ProtocolJar).Path
+$bars=@()
+if($BaritoneJar){$bars+= (Resolve-Path -LiteralPath $BaritoneJar).Path}
+$assets=(Join-Path $env:USERPROFILE '.gradle/caches/fabric-loom/assets').Replace('\','/')
+$oldJava=$env:JAVA_HOME
+$env:JAVA_HOME=$JavaHome
+$oldAudio=$env:ALSOFT_DRIVERS
+$env:ALSOFT_DRIVERS='null'
+$server=$null
+$client=$null
+
+function Wait-Until([scriptblock]$Predicate,[int]$Seconds,[string]$Failure) {
+    $deadline=[DateTime]::UtcNow.AddSeconds($Seconds)
+    while(-not (& $Predicate)) {
+        if([DateTime]::UtcNow -gt $deadline){throw $Failure}
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function LogHas([string]$Path,[string]$Pattern) {
+    if(!(Test-Path -LiteralPath $Path)){return $false}
+    return [bool](Select-String -LiteralPath $Path -Pattern $Pattern -Quiet)
+}
+
+try {
+    Write-Output "Test output: $root"
+    Push-Location -LiteralPath $repo
+    try {
+        & .\gradlew.bat --offline --console=plain --max-workers=2 -I (Join-Path $PSScriptRoot 'export.gradle') "-Dschism.smoke.out=$root" ':fabric:exportSmokeClassPath'
+        if($LASTEXITCODE -ne 0){throw 'Could not export Fabric test classpath'}
+    } finally { Pop-Location }
+    $cp=(Get-Content -LiteralPath (Join-Path $root 'classpath.txt') -Raw).Trim()
+    $all=(@($cp,$protocol)+$bars)-join ';'
+    $compile=Join-Path $root 'compile.args'
+    ('-proc:none -classpath "'+$all.Replace('\','/')+'" -d "'+$classes.Replace('\','/')+'" "'+(Join-Path $PSScriptRoot 'SingleClientSmoke.java').Replace('\','/')+'"') | Set-Content -LiteralPath $compile -Encoding ascii
+    & $javac "@$compile"
+    if($LASTEXITCODE -ne 0){throw 'Smoke compile failed'}
+    '{"schemaVersion":1,"id":"schismsmoke","version":"1.0.0","environment":"client","entrypoints":{"fabric-client-gametest":["schism.smoke.SingleClientSmoke"]}}' |
+        Set-Content -LiteralPath (Join-Path $classes 'fabric.mod.json') -Encoding ascii
+    $testMod=Join-Path $root 'smoke.jar'
+    & $jar cf $testMod -C $classes .
+    if($LASTEXITCODE -ne 0){throw 'Smoke packaging failed'}
+
+    # A read-only copy of the launcher and runtime caches. Never copy the user's world, whitelist, ops, or properties.
+    Copy-Item -LiteralPath (Join-Path $FabricServerSource $launcher) -Destination $world
+    foreach($cache in 'libraries','versions','.fabric') {
+        $source=Join-Path $FabricServerSource $cache
+        if(Test-Path -LiteralPath $source){Copy-Item -LiteralPath $source -Destination $world -Recurse}
+    }
+    $existingEula=Join-Path $FabricServerSource 'eula.txt'
+    if(-not (LogHas $existingEula '^eula=true$')){throw 'Existing launcher has no acknowledged EULA'}
+    Copy-Item -LiteralPath $existingEula -Destination $world
+    @"
+server-ip=127.0.0.1
+server-port=$Port
+online-mode=false
+white-list=false
+enforce-secure-profile=false
+level-name=smoke-world
+level-seed=20261215
+level-type=minecraft:normal
+max-players=5
+gamemode=survival
+difficulty=peaceful
+spawn-protection=0
+view-distance=6
+simulation-distance=6
+motd=Schismata isolated test
+"@ | Set-Content -LiteralPath (Join-Path $world 'server.properties') -Encoding ascii
+    $si=[Diagnostics.ProcessStartInfo]::new($java)
+    $si.WorkingDirectory=$world
+    $si.UseShellExecute=$false
+    $si.CreateNoWindow=$true
+    $si.RedirectStandardInput=$true
+    foreach($arg in '-Xmx2G','-XX:ActiveProcessorCount=4','-jar',("./"+$launcher),'-nogui'){$si.ArgumentList.Add($arg)}
+    $server=[Diagnostics.Process]::Start($si)
+    $serverLog=Join-Path $world 'logs/latest.log'
+    Wait-Until {
+        if($server.HasExited){throw "Fixture server exited: $($server.ExitCode)"}
+        LogHas $serverLog 'Done \('
+    } 120 'Isolated server did not boot'
+
+    @"
+commonProperties
+	fabric.development=true
+	fabric.defaultModDistributionNamespace=official
+	fabric.defaultMixinRemapType=static
+"@ | Set-Content -LiteralPath (Join-Path $game 'launch.cfg') -Encoding ascii
+    @"
+version:5023
+onboardAccessibility:false
+pauseOnLostFocus:false
+renderDistance:5
+simulationDistance:5
+enableVsync:false
+maxFps:60
+soundCategory_master:0.0
+"@ | Set-Content -LiteralPath (Join-Path $game 'options.txt') -Encoding ascii
+    $withTests=($all+';'+$testMod).Replace('\','/')
+    $signalUnix=$signals.Replace('\','/')
+    @"
+-Xms256m -Xmx3G -XX:ActiveProcessorCount=4 --enable-native-access=ALL-UNNAMED
+-Duser.home=. -Djava.io.tmpdir=tmp -Dorg.lwjgl.system.SharedLibraryExtractPath=tmp
+-Dfabric.dli.env=client -Dfabric.dli.config=launch.cfg
+-Dfabric.dli.main=net.fabricmc.loader.impl.launch.knot.KnotClient
+-Dfabric.client.gametest -Dfabric.client.gametest.modid=schismsmoke
+-Dschism.smoke.port=$Port -Dschism.smoke.signals="$signalUnix"
+-classpath "$withTests"
+net.fabricmc.devlaunchinjector.Main
+--gameDir . --version 26.3 --assetIndex 26.3-34 --assetsDir "$assets" --accessToken 0 --username SchismSmoke --width 1024 --height 640 --offlineDeveloperMode
+"@ | Set-Content -LiteralPath (Join-Path $game 'run.args') -Encoding ascii
+    $out=Join-Path $game 'out.log'
+    $err=Join-Path $game 'err.log'
+    if($ManualLaunch) {
+        $client=Start-Process -FilePath $java -WindowStyle Hidden -WorkingDirectory $game -ArgumentList '@run.args' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+    } else {
+        $helper=Join-Path $root 'loom-run.ps1'
+        @'
+param($Repo,$TestMod,$Baritone,$Game,$Signals,$Port,$LoomInit)
+Set-Location -LiteralPath $Repo
+& .\gradlew.bat --no-daemon --offline --console=plain --max-workers=2 -I $LoomInit "-Dschism.smoke.game=$Game" "-Dschism.smoke.testMod=$TestMod" "-Dschism.smoke.baritone=$Baritone" "-Dschism.smoke.signals=$Signals" "-Dschism.smoke.port=$Port" ':fabric:runClient'
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $helper -Encoding utf8
+        $ps=(Get-Process -Id $PID).Path
+        $loomOptions=@('-NoLogo','-NoProfile','-File',$helper,$repo,$testMod,($bars -join [IO.Path]::PathSeparator),$game,$signals,[string]$Port,(Join-Path $PSScriptRoot 'loom.gradle')) | ForEach-Object{'"'+$_+'"'}
+        $client=Start-Process -FilePath $ps -WindowStyle Hidden -WorkingDirectory $game -ArgumentList ($loomOptions -join ' ') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+    }
+    Write-Output "Server PID $($server.Id), client launcher PID $($client.Id)"
+    function ClientSignal([string]$Name){
+        if(Test-Path -LiteralPath (Join-Path $signals 'failed')){throw (Get-Content -Raw -LiteralPath (Join-Path $signals 'failed'))}
+        if($client.HasExited -and !(Test-Path -LiteralPath (Join-Path $signals $Name))){throw "Single-client smoke exited: $($client.ExitCode)"}
+        Test-Path -LiteralPath (Join-Path $signals $Name)
+    }
+    Wait-Until {ClientSignal 'joined'} 180 'Players did not connect'
+    $server.StandardInput.WriteLine('forceload add -16 -16 47 15')
+    $server.StandardInput.Flush()
+    Start-Sleep -Seconds 2
+    foreach($command in @(
+        'fill -5 183 -7 29 183 7 minecraft:stone',
+        'fill -5 184 -7 29 186 7 minecraft:air',
+        'fill 12 184 -4 12 185 -2 minecraft:stone',
+        'setblock 22 184 3 minecraft:dirt',
+        'tp SchismataOne 0.5 184 3.5 -90 0',
+        'tp SchismataTwo 0.5 184 -2.5 -90 0',
+        'tp SchismataView 3.5 184 0.5 -90 0',
+        'say SCHISM_FIXTURE_PLACED'
+    )) {$server.StandardInput.WriteLine($command)}
+    $server.StandardInput.Flush()
+    Wait-Until {LogHas $serverLog 'SCHISM_FIXTURE_PLACED'} 20 'Did not place fixture'
+    Set-Content -LiteralPath (Join-Path $signals 'placed') -Value 'true'
+    Wait-Until {ClientSignal 'verify-server'} 180 'No confirmed movement and mining'
+    foreach($command in @(
+        'data get entity SchismataOne Pos',
+        'data get entity SchismataTwo Pos',
+        'execute if block 22 184 3 minecraft:air run say SCHISM_MINING_VERIFIED',
+        'execute if entity @a[name=SchismataOne,x=19,y=183,z=3,dx=3,dy=2,dz=1] if entity @a[name=SchismataTwo,x=22,y=183,z=-3,dx=2,dy=2,dz=1] run say SCHISM_POSITIONS_VERIFIED'
+    )) {$server.StandardInput.WriteLine($command)}
+    $server.StandardInput.Flush()
+    Wait-Until { (LogHas $serverLog 'SCHISM_MINING_VERIFIED') -and (LogHas $serverLog 'SCHISM_POSITIONS_VERIFIED') } 20 'Server did not confirm positions and mining'
+    Set-Content -LiteralPath (Join-Path $signals 'verified-server') -Value 'confirmed'
+    Wait-Until {ClientSignal 'done'} 30 'No switch verification'
+    if(!$client.WaitForExit(45000)){throw 'Client test did not exit normally'}
+    if($client.ExitCode -ne 0){throw "Client exited after test: $($client.ExitCode)"}
+    Get-Content -LiteralPath $serverLog | Select-String 'entity data|SCHISM_.*VERIFIED'
+    Get-Content -LiteralPath $out | Select-String 'SCHISM SMOKE|SchismPicture'
+} finally {
+    if($client -and !$client.HasExited){$client.Kill($true);$client.WaitForExit()}
+    if($server -and !$server.HasExited){
+        $server.StandardInput.WriteLine('stop');$server.StandardInput.Flush()
+        if(!$server.WaitForExit(30000)){$server.Kill();$server.WaitForExit()}
+    }
+    $env:JAVA_HOME=$oldJava
+    $env:ALSOFT_DRIVERS=$oldAudio
+}

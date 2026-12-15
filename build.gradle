@@ -1,6 +1,6 @@
 allprojects {
     group = 'dev.exocutor.tandem'
-    version = '0.2.2+26.3'
+    version = '0.1.0+26.3'
     repositories {
         mavenCentral()
         maven { url = 'https://maven.terraformersmc.com/releases/' }

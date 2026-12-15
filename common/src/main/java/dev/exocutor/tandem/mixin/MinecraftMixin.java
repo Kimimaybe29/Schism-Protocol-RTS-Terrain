@@ -1,6 +1,8 @@
 package dev.exocutor.tandem.mixin;
 
 import dev.exocutor.tandem.Tandem;
+import dev.exocutor.tandem.schismata.SchismataOrders;
+import dev.exocutor.tandem.schismata.nav.SchismNavigation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.spongepowered.asm.mixin.Mixin;
@@ -13,6 +15,8 @@ public class MinecraftMixin {
     @Inject(method = "tick", at = @At("TAIL"))
     private void tandem$tick(CallbackInfo ci) {
         Tandem.tick();
+        SchismNavigation.tick();
+        SchismataOrders.tick();
     }
 
     @Inject(method = "setLevel", at = @At("HEAD"), cancellable = true)

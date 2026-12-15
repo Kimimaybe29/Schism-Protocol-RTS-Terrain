@@ -1,0 +1,123 @@
+package dev.exocutor.tandem.schismata.ui;
+
+import dev.exocutor.tandem.SchismPictureInPicture;
+import dev.exocutor.tandem.schismata.SchismataOrders;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.phys.Vec3;
+
+final class RtsOverlay {
+    private static final int GOLD = 0xffe5c47c, BEIGE = 0xffeee6d1, TEAL = 0xff76d8bf, DIM = 0xff96a69f,
+            EDGE = 0xff40504b, DARK = 0xec141e1b, LIGHT = 0xac32433c;
+    static int insetW(SchismataRtsScreen s) { return Math.clamp((s.w()-s.panel())/3, 78, 174); }
+    static int insetH(SchismataRtsScreen s) { return insetW(s) * 9 / 16; }
+    static int insetX(SchismataRtsScreen s) { return s.w() - insetW(s) - 8; }
+    static int insetY() { return SchismataRtsScreen.HEADER + 14; }
+
+    static boolean overInset(SchismataRtsScreen s, double x, double y) {
+        return SchismPictureInPicture.target() != null && x >= insetX(s)-3
+                && y >= insetY()-11 && y <= insetY()+insetH(s)+3;
+    }
+
+    static void draw(SchismataRtsScreen s, GuiGraphicsExtractor g, Font f, int mouseX, int mouseY) {
+        int w = s.w(), h = s.h(), panel = s.panel();
+        g.enableScissor(panel+1, SchismataRtsScreen.HEADER, w, h-SchismataRtsScreen.FOOTER);
+        for (var u : s.roster()) {
+            var pt = s.projectUnit(u.id());
+            if (pt == null || !s.canvas(pt.x,pt.y)) continue;
+            int x=(int)pt.x, y=(int)pt.y, color = u.selected() ? GOLD : s.chosen(u.id()) ? TEAL : BEIGE;
+            g.fill(x-5,y-5,x+6,y+6,DARK);
+            g.outline(x-6,y-6,13,13,color);
+            g.fill(x-1,y-1,x+2,y+2,color);
+            String label = f.plainSubstrByWidth(u.name(), 90);
+            g.fill(x-f.width(label)/2-3,y-19,x+(f.width(label)+1)/2+3,y-8,DARK);
+            g.centeredText(f,label,x,y-18,color);
+        }
+        if (s.markedBlock() != null) {
+            var world = Vec3.atCenterOf(s.markedBlock()).add(0,.45,0);
+            var pt = s.project(world);
+            if (pt != null && s.canvas(pt.x,pt.y)) {
+                int x=(int)pt.x,y=(int)pt.y;
+                g.fill(x-10,y-10,x+11,y+11,0x363fdac5);
+                g.outline(x-10,y-10,21,21,GOLD);
+                g.fill(x-6,y,x+7,y+1,GOLD);
+                g.fill(x,y-6,x+1,y+7,GOLD);
+            }
+        }
+        if (s.marquee()) {
+            int l=(int)Math.min(s.sx(),s.ex()),r=(int)Math.max(s.sx(),s.ex());
+            int t=(int)Math.min(s.sy(),s.ey()),b=(int)Math.max(s.sy(),s.ey());
+            g.fill(l,t,r,b,0x3566e0c3);
+            g.outline(l,t,Math.max(1,r-l),Math.max(1,b-t),TEAL);
+        }
+        g.disableScissor();
+
+        g.fill(0,0,w,SchismataRtsScreen.HEADER,DARK);
+        g.fill(0,SchismataRtsScreen.HEADER-1,w,SchismataRtsScreen.HEADER,EDGE);
+        g.fill(0,SchismataRtsScreen.HEADER,panel,h-SchismataRtsScreen.FOOTER,DARK);
+        g.fill(panel-1,SchismataRtsScreen.HEADER,panel,h-SchismataRtsScreen.FOOTER,EDGE);
+        g.text(f,Component.translatable("schismata.title"),7,6,GOLD);
+        g.text(f,Component.translatable("schismata.header",s.selectedCount(),s.runnableCount()),7,16,DIM);
+        g.fill(w-26,6,w-5,22,LIGHT);
+        g.centeredText(f,"×",w-16,9,BEIGE);
+
+        final int part = panel/3;
+        chip(g,f,3,part-1,"schismata.move",!s.mineMode());
+        chip(g,f,part+1,2*part-1,"schismata.mine",s.mineMode());
+        chip(g,f,2*part+1,panel-3,"schismata.stop",false);
+        int first = s.firstRow();
+        for (int index=first; index<Math.min(first+s.rows(),s.roster().size()); index++) {
+            var u = s.roster().get(index);
+            int y = SchismataRtsScreen.ROSTER_TOP+(index-first)*SchismataRtsScreen.ROW;
+            boolean active=u.selected(), chosen=s.chosen(u.id()), inWorld=SchismataRtsScreen.sameWorld(u);
+            int color = active ? GOLD : u.ready() && inWorld ? TEAL : DIM;
+            g.fill(3,y,panel-3,y+20,chosen ? 0xdf304e42 : 0x87313c37);
+            if (chosen) g.fill(3,y,5,y+20,color);
+            boolean pinned=u.id().equals(SchismPictureInPicture.target());
+            String name=f.plainSubstrByWidth(u.name(),panel-19-(pinned?8:0));
+            g.text(f,name,8,y+2,BEIGE);
+            if (pinned) g.text(f,"◆",panel-13,y+2,GOLD);
+            String state = active ? Component.translatable("schismata.unit.manual").getString()
+                    : !u.ready() ? Component.translatable("schismata.unit.offline").getString()
+                    : !inWorld ? Component.translatable("schismata.unit.other_world").getString()
+                    : SchismataOrders.status(u.id());
+            if (state == null || state.isBlank()) state=Component.translatable("schismata.unit.idle").getString();
+            g.text(f,f.plainSubstrByWidth(state,panel-16),8,y+12,color);
+        }
+
+        if (SchismPictureInPicture.target() != null) {
+            int x=insetX(s), y=insetY(), iw=insetW(s), ih=insetH(s);
+            String name=s.roster().stream().filter(p->p.id().equals(SchismPictureInPicture.target()))
+                    .map(p->p.name()).findFirst().orElse("—");
+            g.fill(x-2,y-11,x+iw+2,y+ih+2,DARK);
+            g.text(f,f.plainSubstrByWidth(Component.translatable("schismata.preview",name).getString(),iw-3),x,y-9,BEIGE);
+            if (!SchismPictureInPicture.draw(g,x,y,iw,ih)) {
+                g.fill(x,y,x+iw,y+ih,0xff101613);
+                g.centeredText(f,Component.translatable("schismata.preview.wait"),x+iw/2,y+ih/2-4,DIM);
+            }
+            g.outline(x-1,y-1,iw+2,ih+2,EDGE);
+        }
+
+        g.fill(0,h-SchismataRtsScreen.FOOTER,w,h,DARK);
+        g.fill(0,h-SchismataRtsScreen.FOOTER,w,h-SchismataRtsScreen.FOOTER+1,EDGE);
+        Component notice = s.notice();
+        if (notice == null) {
+            var hit = !s.marquee() && s.canvas(mouseX,mouseY) ? s.pointedBlock(mouseX,mouseY) : null;
+            notice = hit == null ? Component.translatable("schismata.notice.ready")
+                    : Component.translatable(s.mineMode() ? "schismata.target.mine" : "schismata.target.move",
+                        hit.getX(),hit.getY(),hit.getZ());
+        }
+        line(g,f,notice,7,h-28,w-14,GOLD);
+        line(g,f,Component.translatable("schismata.hint.select"),7,h-18,w-14,BEIGE);
+        line(g,f,Component.translatable("schismata.hint.camera"),7,h-8,w-14,DIM);
+    }
+
+    private static void chip(GuiGraphicsExtractor g,Font f,int x,int right,String key,boolean active) {
+        g.fill(x,31,right,47,active ? 0xec3f6658 : LIGHT);
+        g.centeredText(f,Component.translatable(key),(x+right)/2,35,active ? TEAL : BEIGE);
+    }
+    private static void line(GuiGraphicsExtractor g,Font f,Component text,int x,int y,int max,int color) {
+        g.text(f,f.plainSubstrByWidth(text.getString(),max),x,y,color);
+    }
+}

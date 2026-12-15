@@ -5,5 +5,5 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
-rootProject.name = 'tandem'
-include 'fabric', 'neoforge'
+rootProject.name = 'schismata'
+include 'fabric'

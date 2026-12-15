@@ -1,0 +1,22 @@
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':fabric')
+    app.tasks.named('runClient').configure { run ->
+        def game = new File(System.getProperty('schism.smoke.game'))
+        def mods = new File(System.getProperty('schism.smoke.testMod'))
+        def baritone = System.getProperty('schism.smoke.baritone')
+        def signals = System.getProperty('schism.smoke.signals')
+        run.workingDir = game
+        run.jvmArgs '-Xmx3G', '-XX:ActiveProcessorCount=4', '--enable-native-access=ALL-UNNAMED'
+        run.jvmArgs '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=schismsmoke'
+        run.jvmArgs "-Dschism.smoke.port=${System.getProperty('schism.smoke.port')}", "-Dschism.smoke.signals=${signals}"
+        run.jvmArgs "-Dfabric.addMods=${mods}${baritone ? File.pathSeparator + baritone : ''}"
+        run.jvmArgs "-XX:ErrorFile=${game}/hs_err_pid%p.log"
+        def options = new ArrayList(run.args ?: [])
+        def gameDir = options.indexOf('--gameDir')
+        if (gameDir >= 0) {
+            options.remove(gameDir + 1)
+            options.remove(gameDir)
+        }
+        run.setArgs(options + ['--gameDir', game.absolutePath, '--offlineDeveloperMode', '--width', '1024', '--height', '640'])
+    }
+}

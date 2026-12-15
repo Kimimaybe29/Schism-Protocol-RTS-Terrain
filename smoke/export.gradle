@@ -1,0 +1,9 @@
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':fabric')
+    app.tasks.register('exportSmokeClassPath') {
+        doLast {
+            def cp = app.sourceSets.main.runtimeClasspath - app.sourceSets.main.output
+            new File(System.getProperty('schism.smoke.out'), 'classpath.txt').text = cp.asPath
+        }
+    }
+}

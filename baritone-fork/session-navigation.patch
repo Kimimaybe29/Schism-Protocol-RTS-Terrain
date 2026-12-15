@@ -1,0 +1,695 @@
+diff --git a/fabric/build.gradle b/fabric/build.gradle
+index 876f0bad080828ed95a4b7eba305abfae82d39bd..17d02a2cf90f61ebd9920aed99f2bec5417d73cc 100644
+--- a/fabric/build.gradle
++++ b/fabric/build.gradle
+@@ -47,11 +47,12 @@ dependencies {
+         common sourceSet.output
+         shadowCommon sourceSet.output
+     }
+-    include "dev.babbaj:nether-pathfinder:${project.nether_pathfinder_version}"
++    // Schismata is ground-only. Do not ship or initialize the optional native flight library.
+ }
+ 
+ processResources {
+     inputs.property "version", project.version
++    from(rootProject.file("LICENSE")) { rename { "LICENSE-Baritone.txt" } }
+ 
+     filesMatching("fabric.mod.json") {
+         expand "version": project.version
+diff --git a/fabric/src/main/resources/fabric.mod.json b/fabric/src/main/resources/fabric.mod.json
+index 38ed3e5baf467c848e03871d0a9e5c710c3f8c38..4b36645df982c5315c34d083f3374d96d0867352 100644
+--- a/fabric/src/main/resources/fabric.mod.json
++++ b/fabric/src/main/resources/fabric.mod.json
+@@ -3,8 +3,8 @@
+   "id": "baritone",
+   "version": "${version}",
+ 
+-  "name": "Baritone",
+-  "description": "Google Maps for Blockgame",
++  "name": "Baritone (Schismata fork)",
++  "description": "Baritone v1.20.0 derived for Schismata per-session navigation; source patch and notice accompany Schismata.",
+   "authors": [
+     "leijurv", "Brady"
+   ],
+diff --git a/src/launch/java/baritone/launch/mixins/MixinClientPlayNetHandler.java b/src/launch/java/baritone/launch/mixins/MixinClientPlayNetHandler.java
+index 729e397ff0ab3de638c29005b1d83e215f70f43b..4a7f2013ccc7d9729e16ef7759fd4c93b6af5e77 100644
+--- a/src/launch/java/baritone/launch/mixins/MixinClientPlayNetHandler.java
++++ b/src/launch/java/baritone/launch/mixins/MixinClientPlayNetHandler.java
+@@ -18,6 +18,7 @@
+ package baritone.launch.mixins;
+ 
+ import baritone.Baritone;
++import baritone.BaritoneProvider;
+ import baritone.api.BaritoneAPI;
+ import baritone.api.IBaritone;
+ import baritone.api.event.events.BlockChangeEvent;
+@@ -85,6 +86,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             cancellable = true
+     )
+     private void sendChatMessage(String string, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         ChatEvent event = new ChatEvent(string);
+         IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer(this.minecraft.player);
+         if (baritone == null) {
+@@ -101,6 +103,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             at = @At("RETURN")
+     )
+     private void postHandleChunkData(ClientboundLevelChunkWithLightPacket packetIn, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
+             LocalPlayer player = ibaritone.getPlayerContext().player();
+             if (player != null && player.connection == (ClientPacketListener) (Object) this) {
+@@ -121,6 +124,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             at = @At("HEAD")
+     )
+     private void preChunkUnload(ClientboundForgetLevelChunkPacket packet, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
+             LocalPlayer player = ibaritone.getPlayerContext().player();
+             if (player != null && player.connection == (ClientPacketListener) (Object) this) {
+@@ -136,6 +140,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             at = @At("RETURN")
+     )
+     private void postChunkUnload(ClientboundForgetLevelChunkPacket packet, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
+             LocalPlayer player = ibaritone.getPlayerContext().player();
+             if (player != null && player.connection == (ClientPacketListener) (Object) this) {
+@@ -151,6 +156,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             at = @At("RETURN")
+     )
+     private void postHandleBlockChange(ClientboundBlockUpdatePacket packetIn, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         if (!Baritone.settings().repackOnAnyBlockChange.value) {
+             return;
+         }
+@@ -177,6 +183,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             at = @At("RETURN")
+     )
+     private void postHandleMultiBlockChange(ClientboundSectionBlocksUpdatePacket packetIn, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForConnection((ClientPacketListener) (Object) this);
+         if (baritone == null) {
+             return;
+@@ -203,6 +210,7 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
+             )
+     )
+     private void onPlayerDeath(ClientboundPlayerCombatKillPacket packetIn, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
+             LocalPlayer player = ibaritone.getPlayerContext().player();
+             if (player != null && player.connection == (ClientPacketListener) (Object) this) {
+diff --git a/src/launch/java/baritone/launch/mixins/MixinMinecraft.java b/src/launch/java/baritone/launch/mixins/MixinMinecraft.java
+index 5762e05de324901ef72edf6ef6461dad8fc90c04..c16640a7eb0c853a3d97b6fb047f94e9dade9d8d 100644
+--- a/src/launch/java/baritone/launch/mixins/MixinMinecraft.java
++++ b/src/launch/java/baritone/launch/mixins/MixinMinecraft.java
+@@ -17,6 +17,7 @@
+ 
+ package baritone.launch.mixins;
+ 
++import baritone.BaritoneProvider;
+ import baritone.api.BaritoneAPI;
+ import baritone.api.IBaritone;
+ import baritone.api.event.events.PlayerUpdateEvent;
+@@ -60,7 +61,7 @@ public class MixinMinecraft {
+             at = @At("RETURN")
+     )
+     private void postInit(CallbackInfo ci) {
+-        BaritoneAPI.getProvider().getPrimaryBaritone();
++        if (!BaritoneProvider.isSessionDriven()) BaritoneAPI.getProvider().getPrimaryBaritone();
+     }
+ 
+     @Inject(
+@@ -81,6 +82,7 @@ public class MixinMinecraft {
+             )
+     )
+     private void runTick(CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         this.tickProvider = TickEvent.createNextProvider();
+ 
+         for (IBaritone baritone : BaritoneAPI.getProvider().getAllBaritones()) {
+@@ -132,6 +134,7 @@ public class MixinMinecraft {
+             at = @At("HEAD")
+     )
+     private void preLoadWorld(final ClientLevel world, final CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         // If we're unloading the world but one doesn't exist, ignore it
+         if (this.level == null && world == null) {
+             return;
+@@ -152,6 +155,7 @@ public class MixinMinecraft {
+             at = @At("RETURN")
+     )
+     private void postLoadWorld(final ClientLevel world, final CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         // still fire event for both null, as that means we've just finished exiting a world
+ 
+         // mc.world changing is only the primary baritone
+@@ -183,7 +187,7 @@ public class MixinMinecraft {
+     )
+     private Screen passEvents(Gui gui) {
+         // allow user input is only the primary baritone
+-        if (BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior().isPathing() && player != null) {
++        if (!BaritoneProvider.isSessionDriven() && BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior().isPathing() && player != null) {
+             return null;
+         }
+         return gui.screen();
+diff --git a/src/launch/java/baritone/launch/mixins/MixinNetworkManager.java b/src/launch/java/baritone/launch/mixins/MixinNetworkManager.java
+index 6ea14fa3e07e49fdba3c481ca26c4db3461c132b..8ce47281e6900286bdc44a9d7460d1419c2f3439 100644
+--- a/src/launch/java/baritone/launch/mixins/MixinNetworkManager.java
++++ b/src/launch/java/baritone/launch/mixins/MixinNetworkManager.java
+@@ -17,6 +17,7 @@
+ 
+ package baritone.launch.mixins;
+ 
++import baritone.BaritoneProvider;
+ import baritone.api.BaritoneAPI;
+ import baritone.api.IBaritone;
+ import baritone.api.event.events.PacketEvent;
+@@ -53,6 +54,7 @@ public class MixinNetworkManager {
+             at = @At("HEAD")
+     )
+     private void preDispatchPacket(final Packet<?> packet, final ChannelFutureListener channelFutureListener, final boolean flush, final CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         if (this.receiving != PacketFlow.CLIENTBOUND) {
+             return;
+         }
+@@ -69,6 +71,7 @@ public class MixinNetworkManager {
+             at = @At("RETURN")
+     )
+     private void postDispatchPacket(Packet<?> packet, ChannelFutureListener packetSendListener, boolean flush, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         if (this.receiving != PacketFlow.CLIENTBOUND) {
+             return;
+         }
+@@ -88,6 +91,7 @@ public class MixinNetworkManager {
+             )
+     )
+     private void preProcessPacket(ChannelHandlerContext context, Packet<?> packet, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         if (this.receiving != PacketFlow.CLIENTBOUND) {
+             return;
+         }
+@@ -103,6 +107,7 @@ public class MixinNetworkManager {
+             at = @At("RETURN")
+     )
+     private void postProcessPacket(ChannelHandlerContext context, Packet<?> packet, CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         if (!this.channel.isOpen() || this.receiving != PacketFlow.CLIENTBOUND) {
+             return;
+         }
+diff --git a/src/launch/java/baritone/launch/mixins/MixinWorldRenderer.java b/src/launch/java/baritone/launch/mixins/MixinWorldRenderer.java
+index ee93e521dc9f21efd3cefae48120fc0dda3e4559..9555acca3b88c84af07ba17e10ac1c83e6da19aa 100644
+--- a/src/launch/java/baritone/launch/mixins/MixinWorldRenderer.java
++++ b/src/launch/java/baritone/launch/mixins/MixinWorldRenderer.java
+@@ -17,6 +17,7 @@
+ 
+ package baritone.launch.mixins;
+ 
++import baritone.BaritoneProvider;
+ import baritone.api.BaritoneAPI;
+ import baritone.api.IBaritone;
+ import baritone.api.event.events.RenderEvent;
+@@ -43,6 +44,7 @@ public class MixinWorldRenderer {
+             at = @At("RETURN")
+     )
+     private void onStartHand(final GraphicsResourceAllocator resourceAllocator, final boolean renderOutline, final CameraRenderState cameraState, final GpuBufferSlice terrainFog, final Vector4f fogColor, final boolean shouldRenderSky, final boolean consistentDepthRequired, final CallbackInfo ci) {
++        if (BaritoneProvider.isSessionDriven()) return;
+         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
+             PoseStack poseStack = new PoseStack();
+             poseStack.mulPose(cameraState.viewRotationMatrix);
+diff --git a/src/main/java/baritone/Baritone.java b/src/main/java/baritone/Baritone.java
+index 53f2bd3e0af648035e9da08dd601c4b42d3ca697..1234ef1775aa4b889640c3b64bbfe3b58dc970df 100755
+--- a/src/main/java/baritone/Baritone.java
++++ b/src/main/java/baritone/Baritone.java
+@@ -37,6 +37,9 @@ import baritone.utils.InputOverrideHandler;
+ import baritone.utils.PathingControlManager;
+ import baritone.utils.player.BaritonePlayerContext;
+ import net.minecraft.client.Minecraft;
++import net.minecraft.client.multiplayer.ClientLevel;
++import net.minecraft.client.player.LocalPlayer;
++import java.util.UUID;
+ 
+ import java.io.IOException;
+ import java.nio.file.Files;
+@@ -58,10 +61,12 @@ public class Baritone implements IBaritone {
+     private static final ThreadPoolExecutor threadPool;
+ 
+     static {
+-        threadPool = new ThreadPoolExecutor(4, Integer.MAX_VALUE, 60L, TimeUnit.SECONDS, new SynchronousQueue<>());
++        threadPool = new ThreadPoolExecutor(4, Integer.MAX_VALUE, 60L, TimeUnit.SECONDS,
++                new SynchronousQueue<>(), Thread.ofPlatform().daemon(true).name("Schismata-Baritone-", 0).factory());
+     }
+ 
+     private final Minecraft mc;
++    private final boolean schismataManaged;
+     private final Path directory;
+ 
+     private final GameEventHandler gameEventHandler;
+@@ -91,25 +96,31 @@ public class Baritone implements IBaritone {
+     public BlockStateInterface bsi;
+ 
+     Baritone(Minecraft mc) {
++        this(mc, null, null, null);
++    }
++
++    Baritone(Minecraft mc, UUID session, LocalPlayer player, ClientLevel level) {
+         this.mc = mc;
++        this.schismataManaged = session != null;
+         this.gameEventHandler = new GameEventHandler(this);
+ 
+         this.directory = mc.gameDirectory.toPath().resolve("baritone");
+-        if (!Files.exists(this.directory)) {
++        if (!this.schismataManaged && !Files.exists(this.directory)) {
+             try {
+                 Files.createDirectories(this.directory);
+             } catch (IOException ignored) {}
+         }
+ 
+         // Define this before behaviors try and get it, or else it will be null and the builds will fail!
+-        this.playerContext = new BaritonePlayerContext(this, mc);
++        this.playerContext = new BaritonePlayerContext(this, mc, player, level);
+ 
+         {
+             this.lookBehavior         = this.registerBehavior(LookBehavior::new);
+             this.pathingBehavior      = this.registerBehavior(PathingBehavior::new);
+-            this.inventoryBehavior    = this.registerBehavior(InventoryBehavior::new);
++            this.inventoryBehavior    = this.schismataManaged ? new InventoryBehavior(this)
++                    : this.registerBehavior(InventoryBehavior::new);
+             this.inputOverrideHandler = this.registerBehavior(InputOverrideHandler::new);
+-            this.registerBehavior(WaypointBehavior::new);
++            if (!this.schismataManaged) this.registerBehavior(WaypointBehavior::new);
+         }
+ 
+         this.pathingControlManager = new PathingControlManager(this);
+@@ -131,6 +142,10 @@ public class Baritone implements IBaritone {
+         this.commandManager = new CommandManager(this);
+     }
+ 
++    public final boolean isSchismataManaged() {
++        return this.schismataManaged;
++    }
++
+     public void registerBehavior(IBehavior behavior) {
+         this.gameEventHandler.registerEventListener(behavior);
+     }
+@@ -258,6 +273,10 @@ public class Baritone implements IBaritone {
+         return BaritoneAPI.getSettings();
+     }
+ 
++    static void shutdownSchismataExecutor() {
++        if (BaritoneProvider.isSessionDriven()) threadPool.shutdownNow();
++    }
++
+     public static Executor getExecutor() {
+         return threadPool;
+     }
+diff --git a/src/main/java/baritone/BaritoneProvider.java b/src/main/java/baritone/BaritoneProvider.java
+index f34d9bcb9eacef028f6774e77fb928582256a189..caa2c517dfc8d59037ed76ac245131553ea4414b 100644
+--- a/src/main/java/baritone/BaritoneProvider.java
++++ b/src/main/java/baritone/BaritoneProvider.java
+@@ -27,6 +27,8 @@ import baritone.command.CommandSystem;
+ import baritone.command.ExampleBaritoneControl;
+ import baritone.utils.schematic.SchematicSystem;
+ import net.minecraft.client.Minecraft;
++import net.minecraft.client.multiplayer.ClientPacketListener;
++import net.minecraft.client.player.LocalPlayer;
+ 
+ import java.util.Collections;
+ import java.util.List;
+@@ -39,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
+ public final class BaritoneProvider implements IBaritoneProvider {
+ 
+     private final List<IBaritone> all;
++    private static volatile boolean sessionDriven = true;
+     private final List<IBaritone> allView;
+ 
+     public BaritoneProvider() {
+@@ -50,6 +53,24 @@ public final class BaritoneProvider implements IBaritoneProvider {
+         primary.registerBehavior(ExampleBaritoneControl::new);
+     }
+ 
++    static void enableSessionDriver() {
++        sessionDriven = true;
++    }
++
++    public static boolean isSessionDriven() {
++        return sessionDriven;
++    }
++
++    @Override
++    public IBaritone getBaritoneForPlayer(LocalPlayer player) {
++        return sessionDriven ? null : IBaritoneProvider.super.getBaritoneForPlayer(player);
++    }
++
++    @Override
++    public IBaritone getBaritoneForConnection(ClientPacketListener connection) {
++        return sessionDriven ? null : IBaritoneProvider.super.getBaritoneForConnection(connection);
++    }
++
+     @Override
+     public IBaritone getPrimaryBaritone() {
+         return this.all.get(0);
+diff --git a/src/main/java/baritone/SchismataSession.java b/src/main/java/baritone/SchismataSession.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..42737de602d259c6f26cf35e3765d930b09c5a4c
+--- /dev/null
++++ b/src/main/java/baritone/SchismataSession.java
+@@ -0,0 +1,117 @@
++/*
++ * This file is part of Baritone, with modifications for Schismata.
++ *
++ * Baritone is free software: you can redistribute it and/or modify it under
++ * the terms of the GNU Lesser General Public License, either version 3 of the
++ * License, or (at your option) any later version. See LICENSE.
++ *
++ * Distributed WITHOUT ANY WARRANTY.
++ */
++
++package baritone;
++
++import baritone.api.event.events.TickEvent;
++import baritone.api.event.events.type.EventState;
++import baritone.api.pathing.goals.GoalBlock;
++import baritone.api.utils.Rotation;
++import baritone.api.utils.input.Input;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.multiplayer.ClientLevel;
++import net.minecraft.client.player.LocalPlayer;
++import net.minecraft.core.BlockPos;
++
++import java.util.Objects;
++import java.util.UUID;
++
++/**
++ * One real Baritone planner/executor for one actual background player in a borrowed
++ * game context. Created and ticked solely on the client thread; never make another
++ * Minecraft instance and never write physical key mappings or LocalPlayer.input.
++ */
++public final class SchismataSession implements AutoCloseable {
++    private final Baritone baritone;
++    private final UUID sessionId;
++    private final LocalPlayer player;
++    private final ClientLevel level;
++    private boolean closed;
++
++    public record Inputs(boolean forward, boolean backward, boolean left, boolean right, boolean jump,
++                         boolean sneak, boolean sprint, Float yaw, Float pitch) {
++        public static final Inputs EMPTY = new Inputs(false, false, false, false, false, false, false, null, null);
++    }
++
++    public static void enableSessionDriver() {
++        Minecraft mc = Minecraft.getInstance();
++        if (!mc.isSameThread()) throw new IllegalStateException("not Minecraft client thread");
++        BaritoneProvider.enableSessionDriver();
++    }
++
++    public static void shutdownClient(Minecraft mc) {
++        verifyClient(mc);
++        Baritone.shutdownSchismataExecutor();
++    }
++
++    public SchismataSession(Minecraft mc, UUID sessionId) {
++        verifyClient(mc);
++        if (!BaritoneProvider.isSessionDriven() || mc.player == null || mc.level == null || mc.gameMode == null)
++            throw new IllegalStateException("bind a ready background session before creating Baritone");
++        this.sessionId = Objects.requireNonNull(sessionId);
++        this.player = mc.player;
++        this.level = mc.level;
++        this.baritone = new Baritone(mc, sessionId, this.player, this.level);
++    }
++
++    public boolean owns(Minecraft mc, UUID id) {
++        return !closed && sessionId.equals(id) && mc.player == player && mc.level == level;
++    }
++
++    public void move(Minecraft mc, BlockPos targetFeet) {
++        verifyBound(mc);
++        baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(Objects.requireNonNull(targetFeet)));
++    }
++
++    public boolean active() {
++        return !closed && (baritone.getCustomGoalProcess().isActive()
++            || baritone.getPathingBehavior().isPathing() || baritone.getPathingBehavior().getInProgress().isPresent());
++    }
++
++    public Inputs tick(Minecraft mc) {
++        verifyBound(mc);
++        if (!active()) return Inputs.EMPTY;
++        var event = TickEvent.createNextProvider();
++        var handler = baritone.getGameEventHandler();
++        handler.onTick(event.apply(EventState.PRE, TickEvent.Type.IN));
++        handler.onPostTick(event.apply(EventState.POST, TickEvent.Type.IN));
++        var forced = baritone.getInputOverrideHandler();
++        if (forced.isInputForcedDown(Input.CLICK_LEFT) || forced.isInputForcedDown(Input.CLICK_RIGHT)) {
++            // Ordinary path requests do not authorize changing the world or using items.
++            close();
++            return Inputs.EMPTY;
++        }
++        var rotation = baritone.getLookBehavior().schismataRotation();
++        var executor = baritone.getPathingBehavior().getCurrent();
++        return new Inputs(forced.isInputForcedDown(Input.MOVE_FORWARD), forced.isInputForcedDown(Input.MOVE_BACK),
++            forced.isInputForcedDown(Input.MOVE_LEFT), forced.isInputForcedDown(Input.MOVE_RIGHT),
++            forced.isInputForcedDown(Input.JUMP), forced.isInputForcedDown(Input.SNEAK),
++            forced.isInputForcedDown(Input.SPRINT) || (executor != null && executor.isSprinting()),
++            rotation.map(Rotation::getYaw).orElse(null), rotation.map(Rotation::getPitch).orElse(null));
++    }
++
++    @Override
++    public void close() {
++        verifyClient(baritone.getPlayerContext().minecraft());
++        if (closed) return;
++        closed = true;
++        baritone.getPathingBehavior().forceCancel();
++        baritone.getInputOverrideHandler().clearAllKeys();
++    }
++
++    private void verifyBound(Minecraft mc) {
++        verifyClient(mc);
++        if (!owns(mc, sessionId)) throw new IllegalStateException("Baritone session changed or is closed");
++    }
++
++    private static void verifyClient(Minecraft mc) {
++        if (mc != Minecraft.getInstance() || !mc.isSameThread()) throw new IllegalStateException("not Minecraft client thread");
++    }
++}
+diff --git a/src/main/java/baritone/behavior/LookBehavior.java b/src/main/java/baritone/behavior/LookBehavior.java
+index 98e12aeff3abf68dba45bf5aaa972708c5adc69e..187bcbadbe4942a17f7e8dbff72c1cd581b02a18 100644
+--- a/src/main/java/baritone/behavior/LookBehavior.java
++++ b/src/main/java/baritone/behavior/LookBehavior.java
+@@ -65,7 +65,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
+ 
+     @Override
+     public void updateTarget(Rotation rotation, boolean blockInteract) {
+-        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract));
++        this.target = new Target(rotation, baritone.isSchismataManaged() ? Target.Mode.CLIENT : Target.Mode.resolve(ctx, blockInteract));
+     }
+ 
+     @Override
+@@ -76,6 +76,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
+     @Override
+     public void onTick(TickEvent event) {
+         if (event.getType() == TickEvent.Type.IN) {
++            if (baritone.isSchismataManaged()) this.target = null;
+             this.processor.tick();
+         }
+     }
+@@ -158,7 +159,12 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
+         }
+     }
+ 
++    public Optional<Rotation> schismataRotation() {
++        return baritone.isSchismataManaged() && this.target != null ? Optional.of(this.target.rotation) : Optional.empty();
++    }
++
+     public Optional<Rotation> getEffectiveRotation() {
++        if (baritone.isSchismataManaged()) return schismataRotation();
+         if (Baritone.settings().freeLook.value) {
+             return Optional.ofNullable(this.serverRotation);
+         }
+diff --git a/src/main/java/baritone/behavior/PathingBehavior.java b/src/main/java/baritone/behavior/PathingBehavior.java
+index 6ed20d50f2f3b4343d0c99a218aa4ee28823d04f..0ff88c8820ad3c5009752440f8cbaa76389b33b7 100644
+--- a/src/main/java/baritone/behavior/PathingBehavior.java
++++ b/src/main/java/baritone/behavior/PathingBehavior.java
+@@ -159,7 +159,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
+                     logDebug("All done. At " + goal);
+                     queuePathEvent(PathEvent.AT_GOAL);
+                     next = null;
+-                    if (Baritone.settings().disconnectOnArrival.value) {
++                    if (!baritone.isSchismataManaged() && Baritone.settings().disconnectOnArrival.value) {
+                         if (ctx.world() instanceof ClientLevel clientLevel) {
+                             clientLevel.disconnect(Component.literal("[Baritone] Arrived at goal!"));
+                         }
+diff --git a/src/main/java/baritone/cache/WorldProvider.java b/src/main/java/baritone/cache/WorldProvider.java
+index 28b2d94f11a33fac46cc46e0a7d2ed4b0cd6e4e1..0cbbe26bc60a6c3faaccc586a63e48877a4b6539 100644
+--- a/src/main/java/baritone/cache/WorldProvider.java
++++ b/src/main/java/baritone/cache/WorldProvider.java
+@@ -18,6 +18,7 @@
+ package baritone.cache;
+ 
+ import baritone.Baritone;
++import baritone.BaritoneProvider;
+ import baritone.api.cache.IWorldProvider;
+ import baritone.api.utils.IPlayerContext;
+ import baritone.api.utils.Pair;
+@@ -60,6 +61,7 @@ public class WorldProvider implements IWorldProvider {
+ 
+     @Override
+     public final WorldData getCurrentWorld() {
++        if (BaritoneProvider.isSessionDriven() || this.baritone.isSchismataManaged()) return null;
+         this.detectAndHandleBrokenLoading();
+         return this.currentWorld;
+     }
+@@ -70,6 +72,7 @@ public class WorldProvider implements IWorldProvider {
+      * @param world The new world
+      */
+     public final void initWorld(Level world) {
++        if (BaritoneProvider.isSessionDriven() || this.baritone.isSchismataManaged()) return;
+         this.getSaveDirectories(world).ifPresent(dirs -> {
+             final Path worldDir = dirs.first();
+             final Path readmeDir = dirs.second();
+diff --git a/src/main/java/baritone/pathing/movement/CalculationContext.java b/src/main/java/baritone/pathing/movement/CalculationContext.java
+index f616c98320c463dd0f78354dd7e89ceee2d4428a..f765a6b01f95412dd25707ac6fe4a57110b2b648 100644
+--- a/src/main/java/baritone/pathing/movement/CalculationContext.java
++++ b/src/main/java/baritone/pathing/movement/CalculationContext.java
+@@ -100,14 +100,15 @@ public class CalculationContext {
+         this.worldData = (WorldData) baritone.getPlayerContext().worldData();
+         this.bsi = new BlockStateInterface(baritone.getPlayerContext(), forUseOnAnotherThread);
+         this.toolSet = new ToolSet(player);
+-        this.hasThrowaway = Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway();
+-        this.hasWaterBucket = Baritone.settings().allowWaterBucketFall.value && Inventory.isHotbarSlot(player.getInventory().findSlotMatchingItem(STACK_BUCKET_WATER)) && world.dimension() != Level.NETHER;
++        boolean navigationOnly = baritone instanceof Baritone b && b.isSchismataManaged();
++        this.hasThrowaway = !navigationOnly && Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway();
++        this.hasWaterBucket = !navigationOnly && Baritone.settings().allowWaterBucketFall.value && Inventory.isHotbarSlot(player.getInventory().findSlotMatchingItem(STACK_BUCKET_WATER)) && world.dimension() != Level.NETHER;
+         this.canSprint = Baritone.settings().allowSprint.value && player.getFoodData().getFoodLevel() > 6;
+         this.placeBlockCost = Baritone.settings().blockPlacementPenalty.value;
+-        this.allowBreak = Baritone.settings().allowBreak.value;
+-        this.allowBreakAnyway = new ArrayList<>(Baritone.settings().allowBreakAnyway.value);
+-        this.allowParkour = Baritone.settings().allowParkour.value;
+-        this.allowParkourPlace = Baritone.settings().allowParkourPlace.value;
++        this.allowBreak = !navigationOnly && Baritone.settings().allowBreak.value;
++        this.allowBreakAnyway = navigationOnly ? List.of() : new ArrayList<>(Baritone.settings().allowBreakAnyway.value);
++        this.allowParkour = !navigationOnly && Baritone.settings().allowParkour.value;
++        this.allowParkourPlace = !navigationOnly && Baritone.settings().allowParkourPlace.value;
+         this.allowJumpAtBuildLimit = Baritone.settings().allowJumpAtBuildLimit.value;
+         this.allowParkourAscend = Baritone.settings().allowParkourAscend.value;
+         this.assumeWalkOnWater = Baritone.settings().assumeWalkOnWater.value;
+@@ -128,7 +129,7 @@ public class CalculationContext {
+         this.frostWalker = frostWalkerLevel;
+         this.allowDiagonalDescend = Baritone.settings().allowDiagonalDescend.value;
+         this.allowDiagonalAscend = Baritone.settings().allowDiagonalAscend.value;
+-        this.allowDownward = Baritone.settings().allowDownward.value;
++        this.allowDownward = !navigationOnly && Baritone.settings().allowDownward.value;
+         this.minFallHeight = 3; // Minimum fall height used by MovementFall
+         this.maxFallHeightNoWater = Baritone.settings().maxFallHeightNoWater.value;
+         this.maxFallHeightBucket = Baritone.settings().maxFallHeightBucket.value;
+diff --git a/src/main/java/baritone/process/CustomGoalProcess.java b/src/main/java/baritone/process/CustomGoalProcess.java
+index bb32fb045646b3e283ecbf9456d82466ee8bfdba..3f9ae1fe074e8c8ceb5fe8523fc414e680a99d6d 100644
+--- a/src/main/java/baritone/process/CustomGoalProcess.java
++++ b/src/main/java/baritone/process/CustomGoalProcess.java
+@@ -111,12 +111,12 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
+                 }
+                 if (this.goal == null || (this.goal.isInGoal(ctx.playerFeet()) && this.goal.isInGoal(baritone.getPathingBehavior().pathStart()))) {
+                     onLostControl(); // we're there xd
+-                    if (Baritone.settings().disconnectOnArrival.value) {
++                    if (!baritone.isSchismataManaged() && Baritone.settings().disconnectOnArrival.value) {
+                         if (ctx.world() instanceof ClientLevel clientLevel) {
+                             clientLevel.disconnect(Component.literal("[Baritone] Arrived at goal!"));
+                         }
+                     }
+-                    if (Baritone.settings().notificationOnPathComplete.value) {
++                    if (!baritone.isSchismataManaged() && Baritone.settings().notificationOnPathComplete.value) {
+                         logNotification("Pathing complete", false);
+                     }
+                     return new PathingCommand(this.goal, PathingCommandType.CANCEL_AND_SET_GOAL);
+diff --git a/src/main/java/baritone/process/ElytraProcess.java b/src/main/java/baritone/process/ElytraProcess.java
+index 7ee911cded1560bc442720edece6bb626ed0618d..aba054a6598516918459454429341f4f4a069fdc 100644
+--- a/src/main/java/baritone/process/ElytraProcess.java
++++ b/src/main/java/baritone/process/ElytraProcess.java
+@@ -112,9 +112,8 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
+     }
+ 
+     public static IElytraProcess create(final Baritone baritone) {
+-        return NetherPathfinderContext.isSupported()
+-                ? new ElytraProcess(baritone)
+-                : new NullElytraProcess(baritone);
++        // Schismata ground navigation neither requires nor starts native flight code.
++        return new NullElytraProcess(baritone);
+     }
+ 
+     @Override
+diff --git a/src/main/java/baritone/utils/BlockStateInterface.java b/src/main/java/baritone/utils/BlockStateInterface.java
+index 7a8420d8e24960aa5751dac159d4fe38e8b88a3c..4041b74804f0e72dd23d4f7ed61f3af92e893a02 100644
+--- a/src/main/java/baritone/utils/BlockStateInterface.java
++++ b/src/main/java/baritone/utils/BlockStateInterface.java
+@@ -68,7 +68,7 @@ public class BlockStateInterface {
+         } else {
+             this.provider = (ClientChunkCache) world.getChunkSource();
+         }
+-        this.useTheRealWorld = !Baritone.settings().pathThroughCachedOnly.value;
++        this.useTheRealWorld = this.worldData == null || !Baritone.settings().pathThroughCachedOnly.value;
+         if (!ctx.minecraft().isSameThread()) {
+             throw new IllegalStateException("BlockStateInterface must be constructed on the main thread");
+         }
+diff --git a/src/main/java/baritone/utils/InputOverrideHandler.java b/src/main/java/baritone/utils/InputOverrideHandler.java
+index 38a32f515afdc3a1932a71b9f61393c34c4df205..fd224484cae407ada871b1327c6e2c2e50a8110d 100755
+--- a/src/main/java/baritone/utils/InputOverrideHandler.java
++++ b/src/main/java/baritone/utils/InputOverrideHandler.java
+@@ -84,7 +84,7 @@ public final class InputOverrideHandler extends Behavior implements IInputOverri
+ 
+     @Override
+     public final void onTick(TickEvent event) {
+-        if (event.getType() == TickEvent.Type.OUT) {
++        if (baritone.isSchismataManaged() || event.getType() == TickEvent.Type.OUT) {
+             return;
+         }
+         if (isInputForcedDown(Input.CLICK_LEFT)) {
+diff --git a/src/main/java/baritone/utils/player/BaritonePlayerContext.java b/src/main/java/baritone/utils/player/BaritonePlayerContext.java
+index 4ae89945f367c1bf9c2a693586c86f51eb732818..75235eff4c2cf192c725c6d98990a7e58f8ea904 100644
+--- a/src/main/java/baritone/utils/player/BaritonePlayerContext.java
++++ b/src/main/java/baritone/utils/player/BaritonePlayerContext.java
+@@ -37,11 +37,15 @@ public final class BaritonePlayerContext implements IPlayerContext {
+     private final Baritone baritone;
+     private final Minecraft mc;
+     private final IPlayerController playerController;
++    private final LocalPlayer sessionPlayer;
++    private final Level sessionLevel;
+ 
+-    public BaritonePlayerContext(Baritone baritone, Minecraft mc) {
++    public BaritonePlayerContext(Baritone baritone, Minecraft mc, LocalPlayer sessionPlayer, Level sessionLevel) {
+         this.baritone = baritone;
+         this.mc = mc;
+         this.playerController = new BaritonePlayerController(mc);
++        this.sessionPlayer = sessionPlayer;
++        this.sessionLevel = sessionLevel;
+     }
+ 
+     @Override
+@@ -51,7 +55,7 @@ public final class BaritonePlayerContext implements IPlayerContext {
+ 
+     @Override
+     public LocalPlayer player() {
+-        return this.mc.player;
++        return this.sessionPlayer == null ? this.mc.player : this.sessionPlayer;
+     }
+ 
+     @Override
+@@ -61,16 +65,17 @@ public final class BaritonePlayerContext implements IPlayerContext {
+ 
+     @Override
+     public Level world() {
+-        return this.mc.level;
++        return this.sessionLevel == null ? this.mc.level : this.sessionLevel;
+     }
+ 
+     @Override
+     public IWorldData worldData() {
+-        return this.baritone.getWorldProvider().getCurrentWorld();
++        return this.sessionLevel == null ? this.baritone.getWorldProvider().getCurrentWorld() : null;
+     }
+ 
+     @Override
+     public BetterBlockPos viewerPos() {
++        if (this.sessionPlayer != null) return this.playerFeet();
+         final Entity entity = this.mc.getCameraEntity();
+         return entity == null ? this.playerFeet() : BetterBlockPos.from(entity.blockPosition());
+     }

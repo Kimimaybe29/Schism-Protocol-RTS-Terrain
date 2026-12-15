@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "tandem",
   "version": "${version}",
-  "name": "Tandem",
+  "name": "Schismata + Schism Protocol",
   "license": "MIT",
-  "authors": ["Exocutor"],
+  "authors": ["Kimimaybe29", "Exocutor (Tandem upstream)"],
   "icon": "assets/tandem/icon.png",
-  "description": "Keep multiple players connected and switch control between them. Sponsored by CTF Launcher: https://launcher.ctf.mom",
+  "description": "Single-client squad controls with independent player sessions, RTS orders and live teammate views.",
   "environment": "client",
   "entrypoints": {
     "client": [

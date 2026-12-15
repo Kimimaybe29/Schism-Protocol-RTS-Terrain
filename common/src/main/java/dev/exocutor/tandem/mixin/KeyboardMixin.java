@@ -1,6 +1,7 @@
 package dev.exocutor.tandem.mixin;
 
 import dev.exocutor.tandem.Tandem;
+import dev.exocutor.tandem.schismata.ui.SchismataRts;
 import dev.exocutor.tandem.ui.AccountScreen;
 import dev.exocutor.tandem.ui.SwitchScreen;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -18,6 +19,10 @@ public class KeyboardMixin {
     private void tandem$key(long handle, int action, KeyEvent event, CallbackInfo ci) {
         Minecraft mc = Minecraft.getInstance();
         if (action != 1 || handle != mc.getWindow().handle()) return;
+        if (SchismataRts.toggle(mc, action, event)) {
+            ci.cancel();
+            return;
+        }
         if (Tandem.CYCLE_KEY.matches(event)) {
             if (Tandem.cycle()) ci.cancel();
             return;

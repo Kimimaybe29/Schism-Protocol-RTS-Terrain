@@ -27,6 +27,6 @@
   },
   "suggests": {
     "modmenu": "*",
-    "ias": "*"
+    "ias": "9.0.8+26.3-fabric"
   }
 }

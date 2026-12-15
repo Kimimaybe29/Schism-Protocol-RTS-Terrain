@@ -284,6 +284,8 @@ public final class Tandem {
                 case DISABLED -> net.minecraft.client.resources.server.ServerPackManager.PackPromptStatus.DECLINED;
                 case PROMPT -> net.minecraft.client.resources.server.ServerPackManager.PackPromptStatus.PENDING;
             });
+        // Instantiate the GUI parent on the client thread; authentication itself runs separately.
+        AccountScreen disconnectParent = new AccountScreen(null);
         Util.ioPool().execute(() -> {
             try {
                 ServerAddress host = ServerAddress.parseString(server.ip);
@@ -294,9 +296,11 @@ public final class Tandem {
                     connection.disconnect(Component.translatable("connect.aborted"));
                     return;
                 }
-                connection.initiateServerboundPlayConnection(host.getHost(), host.getPort(), LoginProtocols.SERVERBOUND, LoginProtocols.CLIENTBOUND,
-                        new ClientHandshakePacketListenerImpl(connection, mc, server, new AccountScreen(null), false, null,
-                                status -> s.status = status.getString(), new LevelLoadTracker(), null), false);
+                var handshake = new ClientHandshakePacketListenerImpl(connection, mc, server, disconnectParent, false, null,
+                        status -> s.status = status.getString(), new LevelLoadTracker(), null);
+                ((HandshakeIdentity) handshake).tandem$setAuthenticatedUser(user);
+                connection.initiateServerboundPlayConnection(host.getHost(), host.getPort(),
+                        LoginProtocols.SERVERBOUND, LoginProtocols.CLIENTBOUND, handshake, false);
                 connection.send(new ServerboundHelloPacket(user.getName(), user.getProfileId()));
             } catch (Exception ex) {
                 mc.execute(() -> {

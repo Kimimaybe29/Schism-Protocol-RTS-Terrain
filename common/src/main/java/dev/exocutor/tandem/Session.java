@@ -25,7 +25,7 @@ public final class Session {
     public RegistryTags tags;
     public int viewDistance = 3;
     public String status = "";
-    public boolean closed;
+    public volatile boolean closed;
     final SessionInput taskInput = new SessionInput();
     final SessionMining taskMining = new SessionMining();
     long logicalTicks;

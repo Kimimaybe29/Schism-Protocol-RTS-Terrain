@@ -2,6 +2,11 @@ package dev.exocutor.tandem;
 
 import com.mojang.logging.LogUtils;
 import dev.exocutor.tandem.api.TandemApi;
+import dev.exocutor.tandem.api.SchismRuntime;
+import dev.exocutor.tandem.api.SchismRuntime.TaskInput;
+import dev.exocutor.tandem.api.SchismRuntime.MineResult;
+import net.minecraft.core.BlockPos;
+import java.util.function.Consumer;
 import dev.exocutor.tandem.mixin.*;
 import dev.exocutor.tandem.ui.AccountScreen;
 import dev.exocutor.tandem.ui.ConnectingScreen;
@@ -18,7 +23,6 @@ import net.minecraft.client.gui.Hud;
 import net.minecraft.client.multiplayer.*;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerNameResolver;
-import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.Connection;
@@ -83,6 +87,42 @@ public final class Tandem {
 
     public static boolean isBackgroundPlayer(LocalPlayer player) {
         return inBackground() && !context.closed && context.player == player && client().player == player;
+    }
+
+    public static boolean applyTaskInput(Session target, TaskInput input) {
+        if (!canAutomate(target)) return false;
+        return target.taskInput.offer(target.player, input, target.logicalTicks + SchismRuntime.INPUT_LEASE_TICKS);
+    }
+
+    public static MineResult requestTaskMine(Session target, BlockPos pos) {
+        return canAutomate(target) ? target.taskMining.request(target, pos) : MineResult.BLOCKED;
+    }
+
+    public static void cancelTaskMine(Session target) {
+        requireClientThread();
+        target.taskMining.cancel();
+    }
+
+    public static void clearTaskInput(Session target) {
+        requireClientThread();
+        target.taskInput.reset();
+        target.taskMining.cancel();
+    }
+
+    /** A deliberately narrow compatibility hook; callbacks must not retain or asynchronously use the singleton. */
+    public static boolean withTaskBackground(Session target, Consumer<Minecraft> callback) {
+        if (!canAutomate(target) || (inBackground() && context != target)) return false;
+        inSession(target, () -> callback.accept(client()));
+        return true;
+    }
+
+    private static boolean canAutomate(Session target) {
+        requireClientThread();
+        return target != active && target.ready() && target.player.isAlive();
+    }
+
+    private static void requireClientThread() {
+        if (!client().isSameThread()) throw new IllegalStateException("Expected client thread");
     }
 
     public static void init() {
@@ -231,8 +271,11 @@ public final class Tandem {
     }
 
     private static void release(Session session) {
+        session.taskInput.reset();
+        session.taskMining.cancel();
+        session.taskMining.stopInScope(session);
         if (session.player != null) {
-            session.player.input = new ClientInput();
+            session.player.input = session.taskInput;
             session.player.setSprinting(false);
             if (session.gameMode != null) {
                 session.gameMode.stopDestroyBlock();
@@ -240,6 +283,17 @@ public final class Tandem {
             }
         }
         KeyMapping.releaseAll();
+    }
+
+    public static boolean sameWorld(Session first, Session second) {
+        requireClientThread();
+        if (!first.ready() || !second.ready() || !first.level.dimension().equals(second.level.dimension())) return false;
+        // Two unrelated servers can both say "minecraft:overworld". Refuse ambiguous aliases,
+        // proxy addresses that resolved differently, and sessions without an actual connected address.
+        var firstAddress = first.connection.getRemoteAddress();
+        var secondAddress = second.connection.getRemoteAddress();
+        return first == second || (firstAddress != null && firstAddress.equals(secondAddress)
+            && sameServer(first.server, second.server));
     }
 
     private static boolean sameServer(ServerData first, ServerData second) {
@@ -268,13 +322,18 @@ public final class Tandem {
     public static void select(Session target) {
         Minecraft mc = client();
         if (!mc.isSameThread()) throw new IllegalStateException("Session selection must run on the client thread");
-        if (target == active || !target.ready()) return;
+        if (inBackground() || target == active || !target.ready()) return;
         if (active != null) {
             capture(active);
             release(active);
         }
         active = target;
         bind(target);
+        // Manual takeover wins. Stop climbing, movement and mining from any prior lease first.
+        target.taskInput.reset();
+        target.taskMining.cancel();
+        target.taskMining.stopInScope(target);
+        target.player.setSprinting(false);
         mc.getSoundManager().stop();
         mc.particleEngine.setLevel(target.level);
         mc.gameRenderer.resetData();
@@ -299,7 +358,10 @@ public final class Tandem {
         initializeClient();
         Minecraft mc = client();
         trackCurrent();
-        if (active != null) capture(active);
+        if (active != null) {
+            capture(active);
+            if (active.ready()) active.logicalTicks++;
+        }
         for (Session s : List.copyOf(SESSIONS)) {
             if (s == active || s.closed) continue;
             inSession(s, () -> {
@@ -309,10 +371,25 @@ public final class Tandem {
                         if (compiled != null) compiled.run();
                     }
                     s.gameMode.tick();
-                    s.player.input = new ClientInput();
+                    // Capture after Connection.tick, since packet handlers can replace the player.
+                    capture(s);
+                    if (s.gameMode == null || s.player == null || s.level == null) return;
+                    s.logicalTicks++;
+                    if (s.ready() && s.player.isAlive()) {
+                        for (var hook : SchismRuntime.BEFORE_BACKGROUND_TICK) {
+                            try { hook.accept(s.id); }
+                            catch (RuntimeException trouble) {
+                                SchismRuntime.BEFORE_BACKGROUND_TICK.remove(hook);
+                                LOG.warn("Disabled failed Schism background hook", trouble);
+                            }
+                        }
+                    }
+                    s.taskInput.loadForTick(s.player, s.logicalTicks);
+                    if (s.player.input != s.taskInput) s.player.input = s.taskInput;
                     s.level.tickRateManager().tick();
                     s.level.update();
                     s.level.tickEntities();
+                    s.taskMining.tick(s);
                     s.level.tick(() -> true);
                     s.player.sendChanges();
                     s.player.connection.send(ServerboundClientTickEndPacket.INSTANCE);
@@ -328,6 +405,8 @@ public final class Tandem {
     public static void disconnect(Session session) {
         if (session.closed) return;
         session.closed = true;
+        session.taskInput.reset();
+        session.taskMining.disconnect();
         if (session.connection != null) {
             CONNECTIONS.remove(session.connection);
             session.connection.disconnect(Component.translatable("disconnect.quitting"));
@@ -361,6 +440,8 @@ public final class Tandem {
             if (baseRender != null) baseRender.bind(client());
             for (Session s : SESSIONS) {
                 s.closed = true;
+                s.taskInput.reset();
+                s.taskMining.disconnect();
                 if (s.connection != null) s.connection.disconnect(Component.translatable("disconnect.quitting"));
                 s.render.close();
             }

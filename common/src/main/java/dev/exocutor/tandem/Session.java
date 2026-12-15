@@ -26,6 +26,11 @@ public final class Session {
     public int viewDistance = 3;
     public String status = "";
     public boolean closed;
+    final SessionInput taskInput = new SessionInput();
+    final SessionMining taskMining = new SessionMining();
+    long logicalTicks;
+
+    public long logicalTicks() { return logicalTicks; }
 
     public Session(User user, Gui gui, ProfileKeyPairManager keys, ServerData server, RenderContext render) {
         this.user = user;

@@ -9,6 +9,8 @@ gradle.projectsEvaluated {
         run.jvmArgs '-Xmx3G', '-XX:ActiveProcessorCount=4', '--enable-native-access=ALL-UNNAMED'
         run.jvmArgs '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=schismsmoke'
         run.jvmArgs "-Dschism.smoke.port=${System.getProperty('schism.smoke.port')}", "-Dschism.smoke.signals=${signals}"
+        run.jvmArgs "-Dschism.smoke.existing=${System.getProperty('schism.smoke.existing', 'false')}"
+        run.jvmArgs "-Dschism.smoke.ias=${System.getProperty('schism.smoke.ias', 'false')}"
         run.jvmArgs "-Dfabric.addMods=${mods}${baritone ? File.pathSeparator + baritone : ''}"
         run.jvmArgs "-XX:ErrorFile=${game}/hs_err_pid%p.log"
         def options = new ArrayList(run.args ?: [])

@@ -4,9 +4,12 @@ param(
     [string]$FabricServerSource='D:\26.3',
     [string]$JavaHome='C:\Program Files\Zulu\zulu-25',
     [int]$Port=25575,
-    [switch]$ManualLaunch
+    [switch]$ManualLaunch,
+    [switch]$ExistingServer,
+    [string]$IasJar
 )
 $ErrorActionPreference='Stop'
+if($ExistingServer){$Port=25565}
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $java=Join-Path $JavaHome 'bin/java.exe'
 $javac=Join-Path $JavaHome 'bin/javac.exe'
@@ -21,6 +24,13 @@ $classes=(New-Item -ItemType Directory -Path (Join-Path $root 'classes')).FullNa
 $protocol=(Resolve-Path -LiteralPath $ProtocolJar).Path
 $bars=@()
 if($BaritoneJar){$bars+= (Resolve-Path -LiteralPath $BaritoneJar).Path}
+if($IasJar){
+    $ias=(Resolve-Path -LiteralPath $IasJar).Path
+    if((Get-FileHash -LiteralPath $ias).Hash -ne '208513E19E1A05C8F8C9927994479F9C300E6EC359A5E5D7DB1AB1ED845A0947'){
+        throw 'Expected the published IAS 9.0.8+26.3 Fabric JAR for the login UI test.'
+    }
+    $bars+=$ias
+}
 $assets=(Join-Path $env:USERPROFILE '.gradle/caches/fabric-loom/assets').Replace('\','/')
 $oldJava=$env:JAVA_HOME
 $env:JAVA_HOME=$JavaHome
@@ -61,6 +71,24 @@ try {
     & $jar cf $testMod -C $classes .
     if($LASTEXITCODE -ne 0){throw 'Smoke packaging failed'}
 
+    if($ExistingServer) {
+        $actual=(Resolve-Path -LiteralPath $FabricServerSource).Path
+        if(! (LogHas (Join-Path $actual 'server.properties') '^online-mode=false$')) {throw 'The existing server is not configured for offline test identities.'}
+        if(! (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) {
+            $si=[Diagnostics.ProcessStartInfo]::new($java)
+            $si.WorkingDirectory=$actual
+            $si.UseShellExecute=$false
+            $si.CreateNoWindow=$true
+            $si.RedirectStandardInput=$true
+            foreach($arg in '-Xmx2G','-jar',("./"+$launcher),'-nogui'){$si.ArgumentList.Add($arg)}
+            $server=[Diagnostics.Process]::Start($si)
+            Wait-Until {
+                if($server.HasExited){throw "Actual server exited: $($server.ExitCode)"}
+                [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+            } 120 'Existing server did not boot'
+            Write-Output "Started original Fabric server for this run (PID $($server.Id))."
+        } else { Write-Output 'Reusing existing localhost 25565 listener; it will not be stopped by the test.' }
+    } else {
     # A read-only copy of the launcher and runtime caches. Never copy the user's world, whitelist, ops, or properties.
     Copy-Item -LiteralPath (Join-Path $FabricServerSource $launcher) -Destination $world
     foreach($cache in 'libraries','versions','.fabric') {
@@ -99,6 +127,7 @@ motd=Schismata isolated test
         if($server.HasExited){throw "Fixture server exited: $($server.ExitCode)"}
         LogHas $serverLog 'Done \('
     } 120 'Isolated server did not boot'
+    }
 
     @"
 commonProperties
@@ -109,6 +138,7 @@ commonProperties
     @"
 version:5023
 onboardAccessibility:false
+lang:en_us
 pauseOnLostFocus:false
 renderDistance:5
 simulationDistance:5
@@ -124,7 +154,7 @@ soundCategory_master:0.0
 -Dfabric.dli.env=client -Dfabric.dli.config=launch.cfg
 -Dfabric.dli.main=net.fabricmc.loader.impl.launch.knot.KnotClient
 -Dfabric.client.gametest -Dfabric.client.gametest.modid=schismsmoke
--Dschism.smoke.port=$Port -Dschism.smoke.signals="$signalUnix"
+-Dschism.smoke.port=$Port -Dschism.smoke.existing=$($ExistingServer.IsPresent) -Dschism.smoke.ias=$([bool]$IasJar) -Dschism.smoke.signals="$signalUnix"
 -classpath "$withTests"
 net.fabricmc.devlaunchinjector.Main
 --gameDir . --version 26.3 --assetIndex 26.3-34 --assetsDir "$assets" --accessToken 0 --username SchismSmoke --width 1024 --height 640 --offlineDeveloperMode
@@ -136,20 +166,26 @@ net.fabricmc.devlaunchinjector.Main
     } else {
         $helper=Join-Path $root 'loom-run.ps1'
         @'
-param($Repo,$TestMod,$Baritone,$Game,$Signals,$Port,$LoomInit)
+param($Repo,$TestMod,$Baritone,$Game,$Signals,$Port,$LoomInit,$Existing,$Ias)
 Set-Location -LiteralPath $Repo
-& .\gradlew.bat --no-daemon --offline --console=plain --max-workers=2 -I $LoomInit "-Dschism.smoke.game=$Game" "-Dschism.smoke.testMod=$TestMod" "-Dschism.smoke.baritone=$Baritone" "-Dschism.smoke.signals=$Signals" "-Dschism.smoke.port=$Port" ':fabric:runClient'
+& .\gradlew.bat --no-daemon --offline --console=plain --max-workers=2 -I $LoomInit "-Dschism.smoke.game=$Game" "-Dschism.smoke.testMod=$TestMod" "-Dschism.smoke.baritone=$Baritone" "-Dschism.smoke.signals=$Signals" "-Dschism.smoke.port=$Port" "-Dschism.smoke.existing=$Existing" "-Dschism.smoke.ias=$Ias" ':fabric:runClient'
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $helper -Encoding utf8
         $ps=(Get-Process -Id $PID).Path
-        $loomOptions=@('-NoLogo','-NoProfile','-File',$helper,$repo,$testMod,($bars -join [IO.Path]::PathSeparator),$game,$signals,[string]$Port,(Join-Path $PSScriptRoot 'loom.gradle')) | ForEach-Object{'"'+$_+'"'}
+        $loomOptions=@('-NoLogo','-NoProfile','-File',$helper,$repo,$testMod,($bars -join [IO.Path]::PathSeparator),$game,$signals,[string]$Port,(Join-Path $PSScriptRoot 'loom.gradle'),[string]$ExistingServer.IsPresent,[string][bool]$IasJar) | ForEach-Object{'"'+$_+'"'}
         $client=Start-Process -FilePath $ps -WindowStyle Hidden -WorkingDirectory $game -ArgumentList ($loomOptions -join ' ') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
     }
-    Write-Output "Server PID $($server.Id), client launcher PID $($client.Id)"
+    Write-Output "Client launcher PID $($client.Id)"
     function ClientSignal([string]$Name){
         if(Test-Path -LiteralPath (Join-Path $signals 'failed')){throw (Get-Content -Raw -LiteralPath (Join-Path $signals 'failed'))}
         if($client.HasExited -and !(Test-Path -LiteralPath (Join-Path $signals $Name))){throw "Single-client smoke exited: $($client.ExitCode)"}
         Test-Path -LiteralPath (Join-Path $signals $Name)
+    }
+    if($ExistingServer) {
+        Wait-Until {ClientSignal 'done'} 210 'Original-server validation did not produce results'
+        if(!$client.WaitForExit(45000) -or $client.ExitCode -ne 0){throw 'Original-server validation did not exit cleanly'}
+        Get-Content -LiteralPath $out | Select-String 'SCHISM SMOKE'
+        exit 0
     }
     Wait-Until {ClientSignal 'joined'} 180 'Players did not connect'
     $server.StandardInput.WriteLine('forceload add -16 -16 47 15')

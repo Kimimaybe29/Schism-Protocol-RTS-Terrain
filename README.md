@@ -8,7 +8,9 @@
 
 - 建议新建独立的 **Minecraft Java 26.3 / Fabric 0.20.1 / JDK 25** 游戏实例。装入对应的 Fabric API、`schismata-protocol-fabric-…jar` 和配套的 **`baritone-schismata-fabric.jar`**。
 - 本版保留原 Tandem 的模组 ID，不要同时放入原版 Tandem、Native、A–D 或普通 Baritone。配套寻路 JAR 来自本地源码 fork，不是从现成的 Baritone JAR 改名。
-- 先进入自己的服务器或获准测试的服务器。**Ctrl+F6** 打开账号管理，使用不同的名字添加离线队员；仅支持服务端本来就允许离线身份时这样使用。会话管理也保留了当前启动器身份以及 Native 的可选 IAS 账号导入；项目不包含新的微软登录流程。本版不宣称已验收在线正版多账号或其他 Mod 兼容性。
+- **离线队员：**先进入允许离线身份的自有或获准测试的服务器，按 **Ctrl+F6** 打开账号管理，再添加不同的离线名字。
+- **正版队员：**在同一个 Fabric 实例额外装官方 [IAS 9.0.8+26.3 Fabric](https://modrinth.com/mod/in-game-account-switcher/version/oS3Q4s88)，在 **Ctrl+F6** 里点 **通过 IAS 添加微软账号**，由自己在 IAS 打开的微软官方流程完成验证。返回后选中该微软账号，让它作为单独队员连接；不会使用 IAS 自带的全局切换登录来替换当前角色。没有 IAS 时，离线和启动器身份仍可使用。
+- 真实在线双账号登录需要账号所有者操作，并用开启正版认证的服务器验证。见 [IAS 在线验收步骤](docs/IAS-ONLINE-VERIFY.md)。不支持其他 Mod 兼容性验证。
 - **Z** 轮换角色，**F6** 打开角色选择。接管角色后会暂停它的自动任务；切走后可继续。连接同一个服务器和同一个维度的其他队员，才能从当前 RTS 画面给他们点地发令。
 
 ## 快捷键
@@ -44,4 +46,4 @@
 .\gradlew.bat :fabric:build
 ```
 
-输出在 `fabric/build/libs/`。Baritone fork 的可复现源码修改和许可证随项目保存；Tandem 原代码的 MIT 声明保留在 [LICENSE](LICENSE)。实机 smoke 使用一个客户端和一个隔离的同版本 localhost 服务端，不写入已有世界。查看 [实机结果](docs/VALIDATION.md) 与 [复现步骤](smoke/README.md)。
+输出在 `fabric/build/libs/`。Baritone fork 的可复现源码修改和许可证随项目保存；Tandem 原代码的 MIT 声明保留在 [LICENSE](LICENSE)。实机 smoke 使用一个客户端和一个隔离的同版本 localhost 服务端，不写入已有世界。查看 [0.1.1 原服和 IAS 实测](docs/VALIDATION-0.1.1.md)、[0.1.0 隔离服实测](docs/VALIDATION.md) 与 [复现步骤](smoke/README.md)。

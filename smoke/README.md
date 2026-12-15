@@ -5,7 +5,7 @@
 ```powershell
 .\baritone-fork\build.ps1
 .\gradlew.bat :fabric:build
-.\smoke\run.ps1 -ProtocolJar '.\fabric\build\libs\schismata-protocol-fabric-0.1.0+26.3.jar' -BaritoneJar '.\libs\baritone-schismata-fabric.jar'
+.\smoke\run.ps1 -ProtocolJar '.\fabric\build\libs\schismata-protocol-fabric-0.1.1+26.3.jar' -BaritoneJar '.\libs\baritone-schismata-fabric.jar'
 ```
 
 脚本默认从 `D:\26.3` 读取同版本 Fabric 服务器启动器和运行库，把它们复制到 `build/smoke-*/server`。只在该临时副本设置 `127.0.0.1:25575`、允许测试夹具的离线身份、生成测试世界。可用 `-FabricServerSource`、`-Port` 改用另一套本地夹具。脚本不测试生产服务器设置。它使用 Fabric Loom 启动客户端；`-ManualLaunch` 是排查启动问题用的对照，不是安装流程。
@@ -19,3 +19,7 @@
 5. 原版 Tandem 的 Z 接管、F6 界面、前台相机和小窗在切换后的绑定必须正确。关闭测试时让角色断开、游戏进程和隔离服务端正常退出。
 
 报告日志在每次 `build/smoke-*` 下；不把真实服务器日志或这里的完整运行日志打进发布包。
+
+## 用原离线服或测试 IAS 界面
+
+在上述命令末尾加 `-ExistingServer` 测 `D:\26.3` 的现有世界和 25565 端口。如监听已存在则复用，不负责停机；如为测试启动，则测试完成后正常停止。不执行服务端指令或改动方块。再加 `-IasJar '<官方 IAS 9.0.8+26.3 Fabric JAR 的路径>'` 可在这一轮同时核对正版登录的原生弹窗和取消流程。

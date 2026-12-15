@@ -16,7 +16,7 @@ import java.util.function.Consumer;
 public final class SchismNavigation {
     private static final Logger LOG = LoggerFactory.getLogger(SchismNavigation.class);
     private static final Map<UUID, Running> RUNNING = new HashMap<>();
-    private static final Consumer<UUID> SESSION_TICK = SchismNavigation::backgroundTick;
+    private static final Consumer<UUID> SESSION_TICK = SchismNavigation::sessionTick;
     private static boolean installed;
     private record Running(BlockPos goal, SchismataSession pathfinder) {}
 
@@ -31,6 +31,7 @@ public final class SchismNavigation {
         try {
             SchismataSession.enableSessionDriver();
             SchismRuntime.BEFORE_BACKGROUND_TICK.add(SESSION_TICK);
+            SchismRuntime.BEFORE_RTS_FOREGROUND_TICK.add(SESSION_TICK);
             installed = true;
             LOG.info("Schismata: source-built Baritone v1.20.0 session bridge initialized");
         } catch (LinkageError error) {
@@ -44,6 +45,7 @@ public final class SchismNavigation {
         if (!installed) return;
         installed = false;
         SchismRuntime.BEFORE_BACKGROUND_TICK.remove(SESSION_TICK);
+        SchismRuntime.BEFORE_RTS_FOREGROUND_TICK.remove(SESSION_TICK);
         try {
             for (var id : RUNNING.keySet().toArray(UUID[]::new)) stop(id);
         } finally {
@@ -52,13 +54,13 @@ public final class SchismNavigation {
     }
 
     public static boolean move(UUID id, BlockPos target) {
-        if (!installed || id == null || target == null) return false;
+        if (!installed || id == null || target == null || !SchismRuntime.canAutomate(id)) return false;
         var requested = target.immutable();
         var current = RUNNING.get(id);
         if (current != null && current.goal().equals(requested) && current.pathfinder().active()) return true;
         stop(id);
         try {
-            return SchismRuntime.withBackgroundSession(id, mc -> {
+            return SchismRuntime.withAutomationSession(id, mc -> {
                 var pathfinder = new SchismataSession(mc, id);
                 try {
                     pathfinder.move(mc, requested);
@@ -90,14 +92,12 @@ public final class SchismNavigation {
     /** Sweep disconnects and manual takeover. Actual path steps run inside the native hook. */
     public static void tick() {
         if (RUNNING.isEmpty()) return;
-        var sessions = SchismRuntime.players();
         for (var id : RUNNING.keySet().toArray(UUID[]::new)) {
-            var session = sessions.stream().filter(s -> s.id().equals(id)).findFirst().orElse(null);
-            if (session == null || !session.ready() || session.selected() || !active(id)) stop(id);
+            if (!SchismRuntime.canAutomate(id) || !active(id)) stop(id);
         }
     }
 
-    private static void backgroundTick(UUID id) {
+    private static void sessionTick(UUID id) {
         var running = RUNNING.get(id);
         if (running == null) return;
         var pathfinder = running.pathfinder();

@@ -8,6 +8,7 @@ import dev.exocutor.tandem.api.SchismRuntime.MineResult;
 import net.minecraft.core.BlockPos;
 import java.util.function.Consumer;
 import dev.exocutor.tandem.mixin.*;
+import dev.exocutor.tandem.schismata.ui.SchismataRtsScreen;
 import dev.exocutor.tandem.ui.AccountScreen;
 import dev.exocutor.tandem.ui.ConnectingScreen;
 
@@ -20,6 +21,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.Hud;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.*;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerNameResolver;
@@ -90,34 +92,143 @@ public final class Tandem {
     }
 
     public static boolean applyTaskInput(Session target, TaskInput input) {
-        if (!canAutomate(target)) return false;
+        if (!canAutomateTask(target)) return false;
         return target.taskInput.offer(target.player, input, target.logicalTicks + SchismRuntime.INPUT_LEASE_TICKS);
     }
 
     public static MineResult requestTaskMine(Session target, BlockPos pos) {
-        return canAutomate(target) ? target.taskMining.request(target, pos) : MineResult.BLOCKED;
+        return canAutomateTask(target) ? target.taskMining.request(target, pos) : MineResult.BLOCKED;
     }
 
     public static void cancelTaskMine(Session target) {
         requireClientThread();
         target.taskMining.cancel();
+        if (isBoundForeground(target)) target.taskMining.stopInScope(target);
     }
 
     public static void clearTaskInput(Session target) {
         requireClientThread();
         target.taskInput.reset();
+        if (isBoundForeground(target)) clearForegroundInput(target);
     }
 
     /** A deliberately narrow compatibility hook; callbacks must not retain or asynchronously use the singleton. */
     public static boolean withTaskBackground(Session target, Consumer<Minecraft> callback) {
-        if (!canAutomate(target) || (inBackground() && context != target)) return false;
+        if (target == active || !canAutomateTask(target) || (inBackground() && context != target)) return false;
         inSession(target, () -> callback.accept(client()));
         return true;
     }
 
-    private static boolean canAutomate(Session target) {
+    public static boolean withAutomationSession(Session target, Consumer<Minecraft> callback) {
+        if (target != active) return withTaskBackground(target, callback);
+        if (!canAutomateTask(target)) return false;
+        callback.accept(client());
+        return true;
+    }
+
+    public static boolean canAutomateTask(Session target) {
         requireClientThread();
-        return target != active && target.ready() && target.player.isAlive();
+        return target.ready() && !target.player.isRemoved() && target.player.isAlive()
+                && (target != active || (isBoundForeground(target) && client().gui.overlay() == null
+                    && client().gui.screen() instanceof SchismataRtsScreen rts && rts.isWorldCurrent()));
+    }
+
+    private static boolean isBoundForeground(Session target) {
+        Minecraft mc = client();
+        return target == active && !inBackground() && target.gui == mc.gui
+                && target.player != null && target.player == mc.player && target.level == mc.level
+                && target.gameMode != null && target.gameMode == mc.gameMode
+                && target.player.connection.getConnection() == target.connection;
+    }
+
+    public static void releaseForegroundAutomation(Screen departing) {
+        requireClientThread();
+        if (active != null && !inBackground() && active.gui == client().gui
+                && departing instanceof SchismataRtsScreen && client().gui.screen() == departing)
+            clearForegroundAutomation(active);
+    }
+
+    private static void clearForegroundInput(Session s) {
+        if (s.rtsInputOwner != null && s.rtsInputOwner == client().player && isBoundForeground(s))
+            s.rtsInputOwner.setSprinting(false);
+        s.rtsInputOwner = null;
+        s.rtsInputTick = Long.MIN_VALUE;
+    }
+
+    private static void clearForegroundAutomation(Session s) {
+        s.taskInput.reset();
+        clearForegroundInput(s);
+        if (isBoundForeground(s)) {
+            s.taskMining.cancel();
+            s.taskMining.stopInScope(s);
+        } else {
+            s.taskMining.disconnect();
+        }
+    }
+
+    /** Surround the selected world's genuine vanilla entity tick; never issue a second tick. */
+    public static void tickForegroundEntities(ClientLevel level, Runnable original) {
+        var s = active;
+        Minecraft mc = client();
+        if (s == null || closing || inBackground() || level != mc.level) {
+            original.run();
+            return;
+        }
+        boolean rtsOpen = s.gui == mc.gui && s.gui.screen() instanceof SchismataRtsScreen rts && rts.isWorldCurrent();
+        if (rtsOpen && mc.player != null && mc.player.connection.getConnection() == s.connection) capture(s);
+        if (!rtsOpen || !canAutomateTask(s)) {
+            clearForegroundAutomation(s);
+            original.run();
+            return;
+        }
+
+        var player = s.player;
+        runTaskHooks(SchismRuntime.BEFORE_RTS_FOREGROUND_TICK, s);
+        if (s == active && s.player == player && canAutomateTask(s)
+                && s.taskInput.loadForTick(player, s.logicalTicks)) {
+            s.rtsInputOwner = player;
+            s.rtsInputTick = Long.MIN_VALUE;
+            long consumedBefore = s.taskInput.consumedTicks();
+            withRtsInput(s, player, original);
+            // Entity ticking may skip this player (e.g. a client-side freeze); do not publish stale buttons.
+            if (s.rtsInputOwner == player && s.taskInput.consumedTicks() != consumedBefore)
+                s.rtsInputTick = s.logicalTicks;
+        } else {
+            clearForegroundInput(s);
+            original.run();
+        }
+
+        if (s == active && s.player == player && canAutomateTask(s)) s.taskMining.tick(s);
+        else if (s == active) clearForegroundAutomation(s);
+    }
+
+    /** Retain the order's input for vanilla's own ServerboundPlayerInput packet as well as physics. */
+    public static void sendForegroundChanges(LocalPlayer player, Runnable original) {
+        var s = active;
+        if (s != null && s.rtsInputOwner == player && s.rtsInputTick == s.logicalTicks && canAutomateTask(s))
+            withRtsInput(s, player, original);
+        else original.run();
+    }
+
+    private static void withRtsInput(Session s, LocalPlayer player, Runnable original) {
+        var manual = player.input;
+        player.input = s.taskInput;
+        try {
+            original.run();
+        } finally {
+            if (player.input == s.taskInput && (s == active || s.closed || s.player != player))
+                player.input = manual;
+        }
+    }
+
+    private static void runTaskHooks(List<Consumer<UUID>> hooks, Session s) {
+        for (var hook : hooks) {
+            try { hook.accept(s.id); }
+            catch (RuntimeException trouble) {
+                hooks.remove(hook);
+                LOG.warn("Disabled failed Schism task hook", trouble);
+            }
+        }
     }
 
     private static void requireClientThread() {
@@ -313,6 +424,7 @@ public final class Tandem {
     }
 
     private static void release(Session session) {
+        clearForegroundInput(session);
         session.taskInput.reset();
         session.taskMining.cancel();
         session.taskMining.stopInScope(session);
@@ -417,15 +529,7 @@ public final class Tandem {
                     capture(s);
                     if (s.gameMode == null || s.player == null || s.level == null) return;
                     s.logicalTicks++;
-                    if (s.ready() && s.player.isAlive()) {
-                        for (var hook : SchismRuntime.BEFORE_BACKGROUND_TICK) {
-                            try { hook.accept(s.id); }
-                            catch (RuntimeException trouble) {
-                                SchismRuntime.BEFORE_BACKGROUND_TICK.remove(hook);
-                                LOG.warn("Disabled failed Schism background hook", trouble);
-                            }
-                        }
-                    }
+                    if (s.ready() && s.player.isAlive()) runTaskHooks(SchismRuntime.BEFORE_BACKGROUND_TICK, s);
                     s.taskInput.loadForTick(s.player, s.logicalTicks);
                     if (s.player.input != s.taskInput) s.player.input = s.taskInput;
                     s.level.tickRateManager().tick();
@@ -447,6 +551,7 @@ public final class Tandem {
     public static void disconnect(Session session) {
         if (session.closed) return;
         session.closed = true;
+        clearForegroundInput(session);
         session.taskInput.reset();
         session.taskMining.disconnect();
         if (session.connection != null) {
@@ -482,6 +587,7 @@ public final class Tandem {
             if (baseRender != null) baseRender.bind(client());
             for (Session s : SESSIONS) {
                 s.closed = true;
+                clearForegroundInput(s);
                 s.taskInput.reset();
                 s.taskMining.disconnect();
                 if (s.connection != null) s.connection.disconnect(Component.translatable("disconnect.quitting"));

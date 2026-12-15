@@ -1,10 +1,13 @@
 package dev.exocutor.tandem.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.exocutor.tandem.Tandem;
 import dev.exocutor.tandem.schismata.SchismataOrders;
 import dev.exocutor.tandem.schismata.nav.SchismNavigation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -17,6 +20,18 @@ public class MinecraftMixin {
         Tandem.tick();
         SchismNavigation.tick();
         SchismataOrders.tick();
+    }
+
+    @WrapOperation(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/ClientLevel;tickEntities()V"), require = 1)
+    private void tandem$rtsEntityTick(ClientLevel level, Operation<Void> original) {
+        Tandem.tickForegroundEntities(level, () -> original.call(level));
+    }
+
+    @WrapOperation(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/player/LocalPlayer;sendChanges()V"), require = 1)
+    private void tandem$rtsPlayerSync(LocalPlayer player, Operation<Void> original) {
+        Tandem.sendForegroundChanges(player, () -> original.call(player));
     }
 
     @Inject(method = "setLevel", at = @At("HEAD"), cancellable = true)

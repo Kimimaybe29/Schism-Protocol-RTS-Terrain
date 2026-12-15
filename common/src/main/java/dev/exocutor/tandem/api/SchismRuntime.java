@@ -11,11 +11,12 @@ import dev.exocutor.tandem.Tandem;
 import net.minecraft.util.Mth;
 import net.minecraft.core.BlockPos;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 
 /**
  * Exp02: drive genuine Tandem sessions without creating a window, client, connection or player.
- * All methods run on the game's client thread. Background leases expire after ten logical ticks
- * unless refreshed, and never override a manually selected player's controls.
+ * All methods run on the game's client thread. Movement leases expire after ten logical ticks
+ * unless refreshed. Foreground leases are accepted only while that player is in the live RTS screen.
  */
 public final class SchismRuntime {
     public static final int INPUT_LEASE_TICKS = 10;
@@ -25,6 +26,9 @@ public final class SchismRuntime {
      * or submit a synchronous lease. Not a separate singleton, thread, or Baritone instance.
      */
     public static final List<Consumer<UUID>> BEFORE_BACKGROUND_TICK = new CopyOnWriteArrayList<>();
+
+    /** Live RTS foreground only, immediately before the vanilla entity tick. */
+    public static final List<Consumer<UUID>> BEFORE_RTS_FOREGROUND_TICK = new CopyOnWriteArrayList<>();
 
     public enum MineResult { RUNNING, DONE, OUT_OF_REACH, BLOCKED }
 
@@ -69,7 +73,14 @@ public final class SchismRuntime {
         return a != null && b != null && Tandem.sameWorld(a, b);
     }
 
-    /** Returns false if the target is missing, foreground, not playing, or not alive. */
+    /** Ready and alive background player, or the foreground player while the current world's RTS is open. */
+    public static boolean canAutomate(UUID id) {
+        requireThread();
+        var target = find(id);
+        return target != null && Tandem.canAutomateTask(target);
+    }
+
+    /** Returns false if the target cannot currently be automated. */
     public static boolean apply(UUID id, TaskInput input) {
         requireThread();
         Objects.requireNonNull(input);
@@ -106,6 +117,20 @@ public final class SchismRuntime {
         Objects.requireNonNull(callback);
         var target = find(id);
         return target != null && Tandem.withTaskBackground(target, callback);
+    }
+
+    /** Like withBackgroundSession, additionally permitting the current RTS foreground context. */
+    public static boolean withAutomationSession(UUID id, Consumer<Minecraft> callback) {
+        requireThread();
+        Objects.requireNonNull(callback);
+        var target = find(id);
+        return target != null && Tandem.withAutomationSession(target, callback);
+    }
+
+    /** Called by the outgoing RTS screen before vanilla hands control back to physical keys. */
+    public static void releaseForegroundAutomation(Screen departing) {
+        requireThread();
+        Tandem.releaseForegroundAutomation(departing);
     }
 
     /** Select a ready session through the exact same switch path as Z and the F6 selector. */

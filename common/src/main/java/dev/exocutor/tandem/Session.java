@@ -28,6 +28,8 @@ public final class Session {
     public volatile boolean closed;
     final SessionInput taskInput = new SessionInput();
     final SessionMining taskMining = new SessionMining();
+    LocalPlayer rtsInputOwner;
+    long rtsInputTick = Long.MIN_VALUE;
     long logicalTicks;
 
     public long logicalTicks() { return logicalTicks; }

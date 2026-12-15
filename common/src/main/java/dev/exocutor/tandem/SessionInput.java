@@ -14,6 +14,9 @@ final class SessionInput extends ClientInput {
     private TaskInput requested = TaskInput.IDLE;
     private long lastTick = Long.MIN_VALUE;
     private LocalPlayer ownedPlayer;
+    private long consumedTicks;
+
+    long consumedTicks() { return consumedTicks; }
 
     boolean offer(LocalPlayer player, TaskInput command, long expiresAt) {
         if (!player.isAlive()) return false;
@@ -23,10 +26,14 @@ final class SessionInput extends ClientInput {
         return true;
     }
 
-    void loadForTick(LocalPlayer player, long tick) {
-        if (ownedPlayer != player || tick > lastTick || !player.isAlive()) reset();
+    boolean loadForTick(LocalPlayer player, long tick) {
+        if (ownedPlayer != player || tick > lastTick || !player.isAlive()) {
+            reset();
+            return false;
+        }
         if (requested.yaw() != null) player.setYRot(requested.yaw());
         if (requested.pitch() != null) player.setXRot(requested.pitch());
+        return true;
     }
 
     void reset() {
@@ -38,6 +45,7 @@ final class SessionInput extends ClientInput {
     }
 
     @Override public void tick() {
+        consumedTicks++;
         keyPresses = new Input(requested.forward(), requested.backward(), requested.left(), requested.right(),
             requested.jump(), requested.sneak(), requested.sprint());
         var movement = new Vec2(axis(requested.left(), requested.right()), axis(requested.forward(), requested.backward()));

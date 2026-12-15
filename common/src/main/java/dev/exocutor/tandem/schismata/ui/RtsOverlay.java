@@ -34,7 +34,8 @@ final class RtsOverlay {
 
     private static Button takeButton(SchismPictureInPicture.Tile tile) {
         int pad = tile.width() >= 8 && tile.height() >= 8 ? 2 : 0;
-        int w = Math.min(68, tile.width() - pad * 2);
+        int inner = tile.width() - pad * 2;
+        int w = Math.min(68, inner >= 28 ? inner * 3 / 4 : inner);
         int h = Math.max(1, Math.min(13, tile.height() - tile.labelHeight() - pad));
         return new Button(tile.x() + tile.width() - w - pad, tile.y() + tile.height() - h - pad, w, h);
     }
@@ -43,11 +44,27 @@ final class RtsOverlay {
         boolean hover = button.contains(mouseX, mouseY);
         g.fill(button.x, button.y, button.x + button.w, button.y + button.h, hover ? 0xFF406C59 : 0xEC243D32);
         g.outline(button.x, button.y, button.w, button.h, hover ? GOLD : TEAL);
-        if (button.h >= 10 && button.w >= 10) {
-            String name = Component.translatable("schismata.preview.take_control").getString();
-            if (f.width(name) > button.w - 4) name = ">";
-            g.centeredText(f, name, button.x + button.w / 2, button.y + (button.h - 8) / 2, BEIGE);
+        Component label = Component.translatable("schismata.preview.take_control");
+        String name = label.getString();
+        float scale = Math.min(1f, Math.min((button.w - 4) / (float) Math.max(1, f.width(name)),
+                (button.h - 1) / (float) f.lineHeight));
+        if (button.h >= 6 && button.w >= 8) {
+            if (scale < 0.5f) {
+                name = ">";
+                scale = Math.min(1f, (button.h - 1) / (float) f.lineHeight);
+            }
+            var pose = g.pose();
+            pose.pushMatrix();
+            try {
+                pose.translate(button.x + button.w / 2f, button.y + (button.h - f.lineHeight * scale) / 2);
+                pose.scale(scale, scale);
+                g.centeredText(f, name, 0, 0, BEIGE);
+            } finally {
+                pose.popMatrix();
+            }
         }
+        if (hover && (scale < 0.7f || !name.equals(label.getString())))
+            g.setTooltipForNextFrame(f, label, mouseX, mouseY);
     }
 
     private record Button(int x, int y, int w, int h) {
@@ -95,10 +112,11 @@ final class RtsOverlay {
         g.fill(w-26,6,w-5,22,LIGHT);
         g.centeredText(f,"×",w-16,9,BEIGE);
 
-        final int part = panel/3;
-        chip(g,f,3,part-1,"schismata.move",!s.mineMode());
-        chip(g,f,part+1,2*part-1,"schismata.mine",s.mineMode());
-        chip(g,f,2*part+1,panel-3,"schismata.stop",false);
+        final int part = panel / 4;
+        chip(g, f, 3, part - 1, "schismata.move", !s.mineMode() && !s.attackMode());
+        chip(g, f, part + 1, 2 * part - 1, "schismata.mine", s.mineMode());
+        chip(g, f, 2 * part + 1, 3 * part - 1, "schismata.attack", s.attackMode());
+        chip(g, f, 3 * part + 1, panel - 3, "schismata.stop", false);
         int first = s.firstRow();
         for (int index=first; index<Math.min(first+s.rows(),s.roster().size()); index++) {
             var u = s.roster().get(index);
@@ -120,13 +138,14 @@ final class RtsOverlay {
 
         for (var tile : previewTiles(s)) {
             SchismPictureInPicture.drawTile(g, f, tile, true);
+            SchismPictureInPicture.drawTaskList(g, f, tile, mouseX, mouseY);
             drawTakeButton(g, f, takeButton(tile), mouseX, mouseY);
         }
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h,DARK);
         g.fill(0,h-SchismataRtsScreen.FOOTER,w,h-SchismataRtsScreen.FOOTER+1,EDGE);
         Component notice = s.notice();
         if (notice == null) {
-            var hit = !s.marquee() && s.canvas(mouseX,mouseY) ? s.pointedBlock(mouseX,mouseY) : null;
+            var hit = !s.attackMode() && !s.marquee() && s.canvas(mouseX,mouseY) ? s.pointedBlock(mouseX,mouseY) : null;
             notice = hit == null ? Component.translatable("schismata.notice.ready")
                     : Component.translatable(s.mineMode() ? "schismata.target.mine" : "schismata.target.move",
                         hit.getX(),hit.getY(),hit.getZ());
@@ -136,9 +155,19 @@ final class RtsOverlay {
         line(g,f,Component.translatable("schismata.hint.camera"),7,h-8,w-14,DIM);
     }
 
-    private static void chip(GuiGraphicsExtractor g,Font f,int x,int right,String key,boolean active) {
-        g.fill(x,31,right,47,active ? 0xec3f6658 : LIGHT);
-        g.centeredText(f,Component.translatable(key),(x+right)/2,35,active ? TEAL : BEIGE);
+    private static void chip(GuiGraphicsExtractor g, Font f, int x, int right, String key, boolean active) {
+        g.fill(x, 31, right, 47, active ? 0xec3f6658 : LIGHT);
+        String label = Component.translatable(key).getString();
+        float scale = Math.min(1f, (right - x - 4) / (float) Math.max(1, f.width(label)));
+        var pose = g.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate((x + right) / 2f, 39 - f.lineHeight * scale / 2);
+            pose.scale(scale, scale);
+            g.centeredText(f, label, 0, 0, active ? TEAL : BEIGE);
+        } finally {
+            pose.popMatrix();
+        }
     }
     private static void line(GuiGraphicsExtractor g,Font f,Component text,int x,int y,int max,int color) {
         g.text(f,f.plainSubstrByWidth(text.getString(),max),x,y,color);

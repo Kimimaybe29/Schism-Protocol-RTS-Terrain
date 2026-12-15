@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.exocutor.tandem.mixin.SchismPipTargetAccess;
+import dev.exocutor.tandem.schismata.SchismataOrders;
 import dev.exocutor.tandem.schismata.ui.SchismataRts;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
@@ -128,9 +129,9 @@ public final class SchismPictureInPicture {
 
     public record Preview(UUID id, String name) {}
 
-    public record Tile(Preview preview, int x, int y, int width, int height, int labelHeight) {
+    public record Tile(Preview preview, int x, int y, int width, int height, int labelHeight, int detailsHeight) {
         public boolean contains(double px, double py) {
-            return px >= x && px < x + width && py >= y && py < y + height;
+            return px >= x && px < x + width && py >= y && py < y + height + detailsHeight;
         }
     }
 
@@ -139,29 +140,37 @@ public final class SchismPictureInPicture {
         List<Preview> visible = visiblePreviews(tactical);
         if (visible.isEmpty() || availableWidth < 1 || availableHeight < 1) return List.of();
         int count = visible.size();
-        Grid grid = bestGrid(count, availableWidth, availableHeight, 3, 11);
-        // Extremely dense views still show every feed. Let names overlay images where there
-        // is no room for a separate label line.
-        if (grid == null || grid.width < 25) {
-            Grid compact = bestGrid(count, availableWidth, availableHeight, 1, 0);
+        Grid grid = bestGrid(count, availableWidth, availableHeight, 3, 11, 20);
+        if (tactical) {
+            Grid roomy = bestGrid(count, availableWidth, availableHeight, 3, 11, 29);
+            if (roomy != null && roomy.width >= 110 && (grid == null || roomy.width + 16 >= grid.width)) grid = roomy;
+        }
+        // At high GUI scaling use shorter labels and smaller task text before giving up panel space.
+        if (grid == null || grid.width < 42) {
+            Grid compact = bestGrid(count, availableWidth, availableHeight, 2, 11, 16);
             if (compact != null && (grid == null || compact.width > grid.width)) grid = compact;
         }
-        if (grid == null) grid = bestGrid(count, availableWidth, availableHeight, 0, 0);
+        if (grid == null || grid.width < 20) {
+            Grid compact = bestGrid(count, availableWidth, availableHeight, 1, 0, 12);
+            if (compact != null && (grid == null || compact.width > grid.width)) grid = compact;
+        }
+        if (grid == null) grid = bestGrid(count, availableWidth, availableHeight, 0, 0, 0);
         if (grid == null) return List.of(); // the viewport is physically too small for count pixels.
         var result = new ArrayList<Tile>(count);
         for (int i = 0; i < count; i++) {
             int col = i % grid.columns, row = i / grid.columns;
             result.add(new Tile(visible.get(i), right - grid.width - col * (grid.width + grid.gap),
-                    top + row * (grid.height + grid.gap), grid.width, grid.height, grid.labelHeight));
+                    top + row * (grid.height + grid.detailsHeight + grid.gap),
+                    grid.width, grid.height, grid.labelHeight, grid.detailsHeight));
         }
         return List.copyOf(result);
     }
 
-    private static Grid bestGrid(int count, int maxWidth, int maxHeight, int gap, int labelHeight) {
+    private static Grid bestGrid(int count, int maxWidth, int maxHeight, int gap, int labelHeight, int detailsHeight) {
         Grid best = null;
         for (int columns = 1; columns <= count; columns++) {
             int rows = 1 + (count - 1) / columns;
-            int imageRoom = (maxHeight - (rows - 1) * gap) / rows - labelHeight;
+            int imageRoom = (maxHeight - (rows - 1) * gap) / rows - labelHeight - detailsHeight;
             if (imageRoom < 1) continue;
             int width = Math.min(MAX_TILE_WIDTH, Math.min((maxWidth - (columns - 1) * gap) / columns,
                     (imageRoom * 16 + 15) / 9));
@@ -169,12 +178,12 @@ public final class SchismPictureInPicture {
             int height = labelHeight + Math.max(1, width * 9 / 16);
             // Prefer the larger picture, and a single right-hand column on equal fits.
             if (best == null || width > best.width)
-                best = new Grid(columns, width, height, gap, labelHeight);
+                best = new Grid(columns, width, height, gap, labelHeight, detailsHeight);
         }
         return best;
     }
 
-    private record Grid(int columns, int width, int height, int gap, int labelHeight) {}
+    private record Grid(int columns, int width, int height, int gap, int labelHeight, int detailsHeight) {}
 
     /** Compatibility: draw the emphasized feed, if it is currently a background session. */
     public static boolean draw(GuiGraphicsExtractor gui, int x, int y, int width, int height) {
@@ -223,6 +232,76 @@ public final class SchismPictureInPicture {
         }
     }
 
+    /** Current order and latest encountered event, below the image in either view. */
+    public static void drawTaskList(GuiGraphicsExtractor gui, Font font, Tile tile, int mouseX, int mouseY) {
+        if (tile.detailsHeight == 0) return;
+        int x = tile.x, y = tile.y + tile.height, width = tile.width;
+        var id = tile.preview.id;
+        String task = SchismataOrders.status(id);
+        var queue = SchismataOrders.queue(id);
+        var events = SchismataOrders.events(id);
+        int queued = queue.size();
+        if (task == null || task.isBlank() || task.equals("Idle"))
+            task = Component.translatable("schismata.unit.idle").getString();
+        String suffix = " (+" + queued + ")";
+        if (queued > 0 && task.endsWith(suffix)) task = task.substring(0, task.length() - suffix.length());
+        String latest = events.isEmpty() ? Component.translatable("schismata.preview.none").getString() : events.getFirst();
+        Component taskText = Component.translatable("schismata.preview.task", task);
+        Component eventText = Component.translatable("schismata.preview.event", latest);
+
+        gui.fill(x, y, x + width, y + tile.detailsHeight, 0xED14211D);
+        gui.fill(x, y + tile.detailsHeight - 1, x + width, y + tile.detailsHeight, 0xFF40504B);
+        boolean roomy = tile.detailsHeight >= 29;
+        int row = (tile.detailsHeight - 2) / (roomy ? 3 : 2);
+        int badgeWidth = 0;
+        if (!roomy && queued > 0) {
+            String badge = "+" + queued;
+            int fit = font.width(badge) + 4;
+            if (fit <= width / 3) {
+                badgeWidth = fit;
+                taskText(gui, font, badge, badge, x + width - fit, y + 1, fit, row, 0xFFE5C47C);
+            }
+        }
+        taskText(gui, font, taskText.getString(), task, x, y + 1, width - badgeWidth, row, 0xFFE3F2E8);
+        if (roomy) {
+            String next = queued == 0 ? "0" : queued + ": " + queue.getFirst();
+            taskText(gui, font, Component.translatable("schismata.preview.queued", next).getString(),
+                    next, x, y + 1 + row, width, row, 0xFFE5C47C);
+        }
+        taskText(gui, font, eventText.getString(), latest, x, y + 1 + (roomy ? 2 : 1) * row,
+                width, row, 0xFFAFC3B6);
+
+        if (mouseY >= y && tile.contains(mouseX, mouseY)) {
+            var tooltip = new ArrayList<Component>();
+            tooltip.add(Component.literal(tile.preview.name));
+            tooltip.add(taskText);
+            if (queued > 0) {
+                tooltip.add(Component.translatable("schismata.preview.queued", queued));
+                for (int i = 0; i < Math.min(queued, 3); i++) tooltip.add(Component.literal("  " + queue.get(i)));
+            }
+            tooltip.add(eventText);
+            for (int i = 1; i < Math.min(events.size(), 3); i++) tooltip.add(Component.literal("  " + events.get(i)));
+            gui.setComponentTooltipForNextFrame(font, tooltip, mouseX, mouseY);
+        }
+    }
+
+    private static void taskText(GuiGraphicsExtractor gui, Font font, String labeled, String shortText,
+                                 int x, int y, int width, int rowHeight, int color) {
+        if (width < 6 || rowHeight < 4) return;
+        float scale = Math.min(1f, (float) rowHeight / font.lineHeight);
+        int available = (int) ((width - 5) / scale);
+        String shown = font.plainSubstrByWidth(font.width(labeled) <= available ? labeled : shortText, available);
+        var pose = gui.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(x + 3, y);
+            pose.scale(scale, scale);
+            gui.text(font, shown, 0, 0, color, false);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
     private static String compactName(Font font, String name, int width) {
         if (font.width(name) <= width) return name;
         String dots = "...";
@@ -243,7 +322,10 @@ public final class SchismPictureInPicture {
         if (tiles.isEmpty()) return;
         var gui = new GuiGraphicsExtractor(mc, renderer.gameRenderState().guiRenderState, 0, 0);
         gui.nextStratum();
-        for (var tile : tiles) drawTile(gui, mc.font, tile, false);
+        for (var tile : tiles) {
+            drawTile(gui, mc.font, tile, false);
+            drawTaskList(gui, mc.font, tile, -1, -1);
+        }
     }
 
     public static void capture(GameRenderer renderer, DeltaTracker delta) {

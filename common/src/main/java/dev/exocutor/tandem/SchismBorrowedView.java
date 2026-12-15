@@ -20,6 +20,7 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.GlobalSettingsUniform;
 import net.minecraft.client.renderer.Lightmap;
 import net.minecraft.client.renderer.LightmapRenderStateExtractor;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.fog.FogRenderer;
 import net.minecraft.client.renderer.state.LightmapRenderState;
@@ -49,6 +50,8 @@ public final class SchismBorrowedView {
     private static long retryAfter;
     private static Camera overridingCamera;
     private static SchismataRts.CameraPose overridingPose;
+    private static ScopedCutaway renderCutaway;
+    private static long omittedSectionDraws;
 
     private SchismBorrowedView() {}
 
@@ -56,6 +59,22 @@ public final class SchismBorrowedView {
     public static SchismataRts.CameraPose poseFor(Camera camera) {
         return camera == overridingCamera ? overridingPose : null;
     }
+
+    /** Only the actively borrowed renderer can see this short-lived draw mask. */
+    public static SchismataRts.Cutaway cutawayFor(LevelRenderer renderer) {
+        return renderCutaway != null && renderCutaway.renderer == renderer ? renderCutaway.mask : null;
+    }
+
+    /** Diagnostic only: section candidates actually omitted from terrain draw groups. */
+    public static long omittedSectionDraws() {
+        return omittedSectionDraws;
+    }
+
+    public static void recordSectionOmissions(int count) {
+        omittedSectionDraws += count;
+    }
+
+    private record ScopedCutaway(LevelRenderer renderer, SchismataRts.Cutaway mask) {}
 
     /** True only once this source's validated frame was composed under the actual RTS HUD. */
     public static boolean isDisplayed(Session source) {
@@ -129,7 +148,7 @@ public final class SchismBorrowedView {
             if (pass == null) pass = new Pass(renderer, mc);
             var foregroundLevel = mc.level;
             Tandem.inSession(source, () -> prepared = pass.draw(renderer, delta, mc, main,
-                    stamp, foregroundLevel, request.pose()));
+                    stamp, foregroundLevel, request.pose(), request.cutaway()));
             if (prepared != null && stamp.matches(source)) pending = stamp;
         } catch (RuntimeException failure) {
             prepared = null;
@@ -177,6 +196,7 @@ public final class SchismBorrowedView {
     public static void close() {
         tacticalFrame = false;
         emptyFocus = false;
+        renderCutaway = null;
         pending = null;
         prepared = null;
         presented = null;
@@ -203,7 +223,7 @@ public final class SchismBorrowedView {
         }
 
         Frame draw(GameRenderer renderer, DeltaTracker delta, Minecraft mc, RenderTarget main,
-                   Stamp stamp, ClientLevel foregroundLevel, SchismataRts.CameraPose pose) {
+                   Stamp stamp, ClientLevel foregroundLevel, SchismataRts.CameraPose pose, SchismataRts.Cutaway cutaway) {
             var source = stamp.source;
             if (mc.level != stamp.level || mc.player != stamp.player
                     || mc.levelRenderer != source.render.renderer || mc.levelExtractor != source.render.extractor)
@@ -252,9 +272,13 @@ public final class SchismBorrowedView {
                         options.menuBackgroundBlurriness, cameraState.pos, options.textureFiltering == TextureFilteringMethod.RGSS);
                 RenderSystem.setProjectionMatrix(projection.getBuffer(cameraState.projectionMatrix), ProjectionType.PERSPECTIVE);
                 fog.updateBuffer(cameraState.fogData);
+                var previousCutaway = renderCutaway;
+                renderCutaway = cutaway == null ? null : new ScopedCutaway(mc.levelRenderer, cutaway);
                 try (var collection = mc.levelRenderer.collectPerFrameRenderThreadGizmos()) {
                     mc.levelRenderer.render(pool, false, cameraState, fog.getBuffer(FogRenderer.FogMode.WORLD),
                             cameraState.fogData.color, true, false);
+                } finally {
+                    renderCutaway = previousCutaway;
                 }
                 mc.levelRenderer.endFrame();
                 fog.endFrame();

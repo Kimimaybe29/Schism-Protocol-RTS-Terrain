@@ -62,7 +62,23 @@ public final class SchismataRtsScreen extends Screen {
 
     public Set<UUID> selected() { return Set.copyOf(chosen); }
     public boolean isWorldCurrent() { return world != null && owner.level == world && owner.player != null; }
-    SchismataRts.CameraPose cameraPose() { return tactical.pose(); }
+    SchismataRts.TerrainFrame terrainFrame() {
+        var source = tactical.source();
+        return new SchismataRts.TerrainFrame(source == null ? null : source.session(), tactical.pose(source), tactical.cutaway());
+    }
+
+    Component terrainHint() {
+        var frame = terrainFrame();
+        if (frame.source() == null)
+            return Component.translatable(SchismataRts.allowLodBackdrop()
+                    ? "schismata.terrain.lod_only" : "schismata.terrain.none");
+        if (frame.cutaway() != null && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source()))
+            return Component.translatable("schismata.cutaway.status", frame.cutaway().ceilingY());
+        if (frame.source() != Tandem.active())
+            return Component.translatable(dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source())
+                    ? "schismata.terrain.ally" : "schismata.terrain.wait", frame.source().user.getName());
+        return null;
+    }
 
     static boolean sameWorld(PlayerSnapshot unit) {
         var active = Tandem.active();
@@ -106,6 +122,25 @@ public final class SchismataRtsScreen extends Screen {
             case InputConstants.KEY_X -> { stop(); return true; }
             case InputConstants.KEY_P -> { pin(); return true; }
             case InputConstants.KEY_HOME -> { tactical.recenter(); return true; }
+            case InputConstants.KEY_K -> {
+                if (!SchismataRts.supportsNativeCutaway()) say("schismata.cutaway.unavailable");
+                else {
+                    tactical.toggleCutaway();
+                    if (tactical.cutaway() != null) say("schismata.cutaway.status", tactical.cutaway().ceilingY());
+                    else say("schismata.cutaway.off");
+                }
+                return true;
+            }
+            case InputConstants.KEY_PAGEUP, InputConstants.KEY_PAGEDOWN -> {
+                if (!tactical.changeCutaway(e.key() == InputConstants.KEY_PAGEUP ? 1 : -1)) return super.keyPressed(e);
+                say("schismata.cutaway.status", tactical.cutaway().ceilingY());
+                return true;
+            }
+            case InputConstants.KEY_I -> {
+                tactical.toggleIsometric();
+                say(tactical.isometric() ? "schismata.camera.iso" : "schismata.camera.overhead");
+                return true;
+            }
             case InputConstants.KEY_W, InputConstants.KEY_A, InputConstants.KEY_S, InputConstants.KEY_D,
                     InputConstants.KEY_UP, InputConstants.KEY_LEFT, InputConstants.KEY_DOWN, InputConstants.KEY_RIGHT,
                     InputConstants.KEY_Q, InputConstants.KEY_E -> { keys.add(e.key()); return true; }
@@ -172,6 +207,11 @@ public final class SchismataRtsScreen extends Screen {
         return attack && canvas(x, y) ? tactical.pointedMob(x, y, width, height) : null;
     }
 
+    public boolean hasLiveTerrainAtFocus() {
+        var frame = terrainFrame();
+        return frame.source() != null && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source());
+    }
+
     public UUID previewTakeControlAt(double x, double y) { return RtsOverlay.takeControlAt(this, x, y); }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
@@ -192,6 +232,11 @@ public final class SchismataRtsScreen extends Screen {
             }
             var unit = rowAt(x,y);
             if (unit != null) {
+                if (event.hasControlDownWithQuirk() && unit.ready() && sameWorld(unit)) {
+                    tactical.focus(unit.x(), unit.y(), unit.z());
+                    say("schismata.terrain.focus", unit.name());
+                    return true;
+                }
                 selectUnit(unit, event.hasShiftDown());
                 long now = System.nanoTime();
                 boolean repeated = doubleClick && unit.id().equals(lastRosterClick) && now - lastRosterTap < 500_000_000L;
@@ -297,7 +342,9 @@ public final class SchismataRtsScreen extends Screen {
         var target = pointedBlock(x,y);
         if (target == null) { say(mine ? "schismata.notice.point_mine" : "schismata.notice.point_move"); return; }
         if (mine && byType) {
-            var sample = world.getBlockState(target);
+            var displayedLevel = tactical.displayLevel();
+            if (displayedLevel == null) return;
+            var sample = displayedLevel.getBlockState(target);
             var kind = BuiltInRegistries.BLOCK.getKey(sample.getBlock());
             int orders = 0;
             for (var unit : units) orders += SchismataOrders.mineType(unit.id(), kind, dimension, append);

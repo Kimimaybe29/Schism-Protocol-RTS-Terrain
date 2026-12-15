@@ -205,6 +205,23 @@ public final class SchismataOrders {
         event(player, "stopped");
     }
 
+    public static boolean hasOrders(UUID player) {
+        Plan plan = PLANS.get(player);
+        return plan != null && (plan.current != null || !plan.queue.isEmpty());
+    }
+
+    public static boolean clearOrders(UUID player) {
+        if (!hasOrders(player)) return false;
+        stop(player);
+        return true;
+    }
+
+    public static int clearAllOrders() {
+        int affected = 0;
+        for (UUID id : List.copyOf(PLANS.keySet())) if (clearOrders(id)) affected++;
+        return affected;
+    }
+
     public static String status(UUID player) {
         Plan plan = PLANS.get(player);
         if (plan == null) return "Idle";

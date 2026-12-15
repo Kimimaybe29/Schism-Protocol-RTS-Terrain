@@ -8,13 +8,6 @@ import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 
 public final class RenderContext {
-    private static final String SODIUM_EXPLICIT_UNLOAD_VERSION = "0.9.4+mc26.3";
-    private static volatile boolean explicitSodiumUnload;
-
-    /** Fabric reports its optional renderer version; all other installations keep vanilla teardown. */
-    public static void setSodiumLifecycleVersion(String version) {
-        explicitSodiumUnload = SODIUM_EXPLICIT_UNLOAD_VERSION.equals(version);
-    }
     public final LevelRenderer renderer;
     public final LevelExtractor extractor;
     public final LevelRenderState state;
@@ -57,44 +50,12 @@ public final class RenderContext {
     }
 
     public void close() {
-        if (closed) return;
-        if (owned) closed = true;
-        try {
-            if (explicitSodiumUnload) detachSodiumLevel();
-        } catch (RuntimeException | LinkageError failure) {
-            Tandem.LOG.warn("Could not detach the retiring Sodium render level", failure);
-        } finally {
-            // The launcher renderer is reusable and ultimately closed by Minecraft.
-            if (owned) renderer.close();
+        if (owned && !closed) {
+            closed = true;
+            renderer.close();
         }
     }
 
-    private void detachSodiumLevel() {
-        Minecraft mc = Tandem.client();
-        if (mc == null || mc.gameRenderer == null) return;
-        MinecraftAccess access = (MinecraftAccess) mc;
-        var gameState = mc.gameRenderer.gameRenderState();
-        var foregroundRenderer = mc.levelRenderer;
-        var foregroundExtractor = mc.levelExtractor;
-        var foregroundState = gameState.levelRenderState;
-        var dispatcher = renderer.entityRenderDispatcher();
-        var foregroundCamera = dispatcher.camera;
-        var foregroundPick = dispatcher.crosshairPickEntity;
-
-        try {
-            // Sodium 0.9.4 resolves Minecraft.levelRenderer during setLevel.
-            // Temporarily bind only this retiring graphics scope, not its player/world/UI.
-            bind(mc);
-            // Voxy's HEAD and Sodium's RETURN hooks detach in the same order as vanilla disconnect.
-            extractor.setLevel(null);
-        } finally {
-            access.tandem$renderer(foregroundRenderer);
-            access.tandem$extractor(foregroundExtractor);
-            ((GameRenderStateAccess) gameState).tandem$level(foregroundState);
-            // Vanilla setLevel(null) resets this shared dispatcher camera.
-            dispatcher.prepare(foregroundCamera, foregroundPick);
-        }
-    }
     public void resize(Minecraft mc) {
         int w = mc.getWindow().getWidth(), h = mc.getWindow().getHeight();
         if (w != width || h != height) {

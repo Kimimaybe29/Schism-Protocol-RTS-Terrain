@@ -1,6 +1,11 @@
 package dev.exocutor.tandem.schismata.ui;
 
+import dev.exocutor.tandem.ChunkResidency;
+import dev.exocutor.tandem.SchismBorrowedView;
+import dev.exocutor.tandem.Tandem;
+import dev.exocutor.tandem.schismata.TacticalTerrain;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ClipContext;
@@ -14,6 +19,14 @@ import org.joml.Vector4f;
 /** Camera-only transform and the exact inverse frame projection for cursor targeting. */
 final class TacticalView {
     private static final float PITCH = 58;
+    private static final float ISO_PITCH = 35.2643897f;
+    private static final float ISO_FOV = 38f;
+    private static final double WORLD_COORDINATE_LIMIT = 29_999_984;
+    private TacticalTerrain.Source preferred;
+    private boolean isometric;
+    private Integer cutCeiling;
+    private double focusPlayerY;
+    private Double lastSurface;
     private final Minecraft client;
     private double centerX, centerZ;
     private float yaw = 45;
@@ -26,8 +39,37 @@ final class TacticalView {
 
     void recenter() {
         if (client.player == null) return;
-        centerX = client.player.getX();
-        centerZ = client.player.getZ();
+        focus(client.player.getX(), client.player.getY(), client.player.getZ());
+    }
+
+    void focus(double x, double y, double z) {
+        centerX = x;
+        centerZ = z;
+        lastSurface = y;
+        focusPlayerY = y;
+        if (cutCeiling != null) cutCeiling = ceilingFor(y);
+        preferred = null;
+    }
+
+    void toggleIsometric() { isometric = !isometric; }
+
+    boolean isometric() { return isometric; }
+
+    private static int ceilingFor(double y) {
+        return 16 * (Math.floorDiv(Mth.floor(y), 16) + 1);
+    }
+
+    void toggleCutaway() { cutCeiling = cutCeiling == null ? ceilingFor(focusPlayerY) : null; }
+
+    boolean changeCutaway(int direction) {
+        if (cutCeiling == null) return false;
+        cutCeiling = Math.clamp(cutCeiling + 16 * direction, -2048, 2048);
+        return true;
+    }
+
+    SchismataRts.Cutaway cutaway() {
+        return cutCeiling == null ? null : new SchismataRts.Cutaway(
+                Mth.floor(centerX) >> 4, Mth.floor(centerZ) >> 4, cutCeiling);
     }
 
     void zoom(double wheel) {
@@ -43,41 +85,65 @@ final class TacticalView {
         double a = Math.toRadians(yaw);
         centerX += -Math.cos(a) * right - Math.sin(a) * forward;
         centerZ += -Math.sin(a) * right + Math.cos(a) * forward;
-        double rx = centerX - client.player.getX(), rz = centerZ - client.player.getZ();
-        double max = Math.clamp((client.options.getEffectiveRenderDistance() - 1) * 11.0, 18, 94);
-        double d = Math.hypot(rx, rz);
-        if (d > max) {
-            centerX = client.player.getX() + rx * max / d;
-            centerZ = client.player.getZ() + rz * max / d;
-        }
+        // No distance clamp relative to a player. Keep coordinates in Minecraft's world domain.
+        centerX = Math.clamp(centerX, -WORLD_COORDINATE_LIMIT, WORLD_COORDINATE_LIMIT);
+        centerZ = Math.clamp(centerZ, -WORLD_COORDINATE_LIMIT, WORLD_COORDINATE_LIMIT);
     }
 
-    SchismataRts.CameraPose pose() {
-        var level = client.level;
-        var player = client.player;
-        double focusY = player.getY();
+
+    TacticalTerrain.Source source() {
+        var anchor = Tandem.active();
+        preferred = TacticalTerrain.resolve(anchor, preferred, Mth.floor(centerX), Mth.floor(centerZ));
+        return preferred;
+    }
+
+    ClientLevel displayLevel() {
+        var s = source();
+        return s != null && SchismBorrowedView.isDisplayed(s.session()) ? s.level() : null;
+    }
+
+    SchismataRts.CameraPose pose(TacticalTerrain.Source source) {
+        var level = source == null ? null : source.level();
         int bx = Mth.floor(centerX), bz = Mth.floor(centerZ);
-        if (level.hasChunk(bx >> 4, bz >> 4))
-            focusY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+        if (level != null && ChunkResidency.loaded(level, bx >> 4, bz >> 4))
+            lastSurface = (double) level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+        double focusY = lastSurface != null ? lastSurface : client.player.getY();
+        if (cutCeiling != null) focusY = Math.min(focusY, cutCeiling - 6d);
         var focus = new Vec3(centerX, focusY, centerZ);
-        var direction = Vec3.directionFromRotation(PITCH, yaw);
-        var origin = focus.subtract(direction.scale(height / -direction.y));
+        float tilt = isometric ? ISO_PITCH : PITCH;
+        float fov = isometric ? ISO_FOV : 0f;
+        double boomHeight = isometric ? height * 1.65 : height;
+        var direction = Vec3.directionFromRotation(tilt, yaw);
+        var origin = focus.subtract(direction.scale(boomHeight / -direction.y));
         // If the boom would intersect a hill or tree, raise it above that
         // column. The camera does not require a render-distance or player move.
         int ox = Mth.floor(origin.x), oz = Mth.floor(origin.z);
-        if (level.hasChunk(ox >> 4, oz >> 4)) {
+        if (level != null && ChunkResidency.loaded(level, ox >> 4, oz >> 4)) {
             double roof = level.getHeight(Heightmap.Types.MOTION_BLOCKING, ox, oz) + 1.5;
             if (origin.y < roof) {
                 origin = new Vec3(origin.x, roof, origin.z);
                 float pitch = (float)Math.toDegrees(Math.atan2(origin.y-focus.y, Math.hypot(origin.x-focus.x, origin.z-focus.z)));
-                return new SchismataRts.CameraPose(origin, yaw, pitch);
+                return new SchismataRts.CameraPose(origin, yaw, pitch, fov);
             }
         }
-        return new SchismataRts.CameraPose(origin, yaw, PITCH);
+        return new SchismataRts.CameraPose(origin, yaw, tilt, fov);
     }
 
     /** Project world coordinates into scaled GUI coordinates. */
     Vec3 screenPoint(Vec3 world, int width, int height) {
+
+        var s = source();
+        if (s == null || !ChunkResidency.loaded(s.level(), BlockPos.containing(world))) return null;
+        if (s.session() != Tandem.active()) {
+            var view = SchismBorrowedView.projectionFor(s.session());
+            if (view == null || view.level() != s.level()) return null;
+            var relative = world.subtract(view.cameraPosition());
+            if (relative.dot(view.forward()) <= 0) return null;
+            var ndc = view.viewProjection().transformProject(new org.joml.Vector3f(
+                    (float) relative.x, (float) relative.y, (float) relative.z));
+            if (!Float.isFinite(ndc.x) || !Float.isFinite(ndc.y)) return null;
+            return new Vec3((ndc.x + 1) * width / 2, (1 - ndc.y) * height / 2, ndc.z);
+        }
         var renderer = client.gameRenderer;
         var camera = renderer.mainCamera();
         if (!camera.isInitialized()) return null;
@@ -89,31 +155,31 @@ final class TacticalView {
         return new Vec3((result.x + 1) * width / 2, (1 - result.y) * height / 2, result.z);
     }
 
-    private record Ray(Vec3 from, Vec3 to) {}
+    private record Ray(TacticalTerrain.Source source, Vec3 from, Vec3 to) {}
 
     BlockHitResult point(double x, double y, int width, int height, boolean mine) {
-        Ray ray = screenRay(x, y, width, height);
+        Ray ray = visibleRay(screenRay(x, y, width, height));
         if (ray == null) return null;
         var hit = clip(ray, mine ? ClipContext.Block.OUTLINE : ClipContext.Block.COLLIDER);
         BlockPos pos = hit.getBlockPos();
-        return hit.getType() == HitResult.Type.BLOCK && client.level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
-                ? hit : null;
+        return hit.getType() == HitResult.Type.BLOCK && ChunkResidency.loaded(ray.source.level(), pos)
+                && TacticalTerrain.hasRayCoverage(ray.source, ray.from, hit.getLocation()) ? hit : null;
     }
 
     net.minecraft.world.entity.Mob pointedMob(double x, double y, int width, int height) {
-        Ray ray = screenRay(x, y, width, height);
+        Ray ray = visibleRay(screenRay(x, y, width, height));
         if (ray == null) return null;
         var block = clip(ray, ClipContext.Block.COLLIDER);
         Vec3 stop = block.getType() == HitResult.Type.BLOCK ? block.getLocation() : ray.to;
         var box = new net.minecraft.world.phys.AABB(ray.from, stop).inflate(0.5);
         double closest = ray.from.distanceToSqr(stop);
         net.minecraft.world.entity.Mob candidate = null;
-        for (var mob : client.level.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, box,
+        for (var mob : ray.source.level().getEntitiesOfClass(net.minecraft.world.entity.Mob.class, box,
                 dev.exocutor.tandem.api.SchismRuntime::isAttackableMob)) {
             var contact = mob.getBoundingBox().inflate(0.10).clip(ray.from, stop);
             if (contact.isEmpty()) continue;
             double distance = ray.from.distanceToSqr(contact.get());
-            if (distance < closest) {
+            if (distance < closest && TacticalTerrain.hasRayCoverage(ray.source, ray.from, contact.get())) {
                 closest = distance;
                 candidate = mob;
             }
@@ -121,23 +187,54 @@ final class TacticalView {
         return candidate;
     }
 
+    /**
+     * Pick in the visible layer without changing collision. Only skip the locally cut ceiling
+     * when the exact original first hit and the slice entry are in the same cut footprint.
+     */
+    private Ray visibleRay(Ray ray) {
+        if (ray == null || cutCeiling == null) return ray;
+        var cut = cutaway();
+        var first = clip(ray, ClipContext.Block.COLLIDER);
+        if (first.getType() != HitResult.Type.BLOCK || !cut.hidesBlock(first.getBlockPos())) return ray;
+        if (ray.from.y <= cut.ceilingY() || ray.to.y >= cut.ceilingY()
+                || !TacticalTerrain.hasRayCoverage(ray.source, ray.from, first.getLocation())) return null;
+        double t = (cut.ceilingY() - 0.01 - ray.from.y) / (ray.to.y - ray.from.y);
+        Vec3 entry = ray.from.lerp(ray.to,t);
+        if (!cut.containsColumn(BlockPos.containing(entry))) return null;
+        return new Ray(ray.source,entry,ray.to);
+    }
+
     private BlockHitResult clip(Ray ray, ClipContext.Block mode) {
-        return client.level.clip(new ClipContext(ray.from, ray.to, mode, ClipContext.Fluid.NONE, client.player));
+        return ray.source.level().clip(new ClipContext(ray.from, ray.to, mode, ClipContext.Fluid.NONE, ray.source.session().player));
     }
 
     private Ray screenRay(double x, double y, int width, int height) {
         if (width < 1 || height < 1 || client.level == null || client.player == null) return null;
-        var camera = client.gameRenderer.mainCamera();
-        if (!camera.isInitialized()) return null;
-        // The projection returned by this camera excludes its world translation.
-        Matrix4f inverse = camera.getViewRotationProjectionMatrix(new Matrix4f()).invert();
+
+        var source = source();
+        if (source == null || !SchismBorrowedView.isDisplayed(source.session())) return null;
+        Vec3 origin;
+        double range;
+        Matrix4f inverse;
+        if (source.session() != Tandem.active()) {
+            var view = SchismBorrowedView.displayedFrame(source.session());
+            if (view == null || view.level() != source.level()
+                    || client.getWindow().getWidth() != view.width() || client.getWindow().getHeight() != view.height()) return null;
+            origin = view.cameraPosition();
+            range = view.rayRange();
+            inverse = new Matrix4f(view.viewProjection()).invert();
+        } else {
+            var camera = client.gameRenderer.mainCamera();
+            if (!camera.isInitialized()) return null;
+            origin = camera.position();
+            range = Math.clamp(client.options.getEffectiveRenderDistance() * 16.0, 48, 160);
+            inverse = camera.getViewRotationProjectionMatrix(new Matrix4f()).invert();
+        }
         Vector4f point = inverse.transform(new Vector4f((float)(2*x/width - 1), (float)(1-2*y/height), .5f, 1));
         if (!Float.isFinite(point.w) || Math.abs(point.w) < 1e-6f) return null;
         Vec3 ray = new Vec3(point.x/point.w, point.y/point.w, point.z/point.w).normalize();
         if (!Double.isFinite(ray.x) || ray.lengthSqr() < .5 || ray.y >= -.015) return null;
-        double range = Math.clamp(client.options.getEffectiveRenderDistance() * 16.0, 48, 160);
-        Vec3 origin = camera.position();
-        return new Ray(origin, origin.add(ray.scale(range)));
+        return new Ray(source, origin, origin.add(ray.scale(range)));
     }
 
     BlockPos movementTarget(BlockHitResult hit) {
@@ -162,8 +259,8 @@ final class TacticalView {
     }
 
     private boolean standable(BlockPos feet) {
-        var level = client.level;
-        if (level == null || !level.hasChunk(feet.getX() >> 4, feet.getZ() >> 4)) return false;
+        var level = displayLevel();
+        if (level == null || !ChunkResidency.loaded(level, feet)) return false;
         var under = feet.below();
         var top = feet.above();
         return !level.getBlockState(under).getCollisionShape(level, under).isEmpty()

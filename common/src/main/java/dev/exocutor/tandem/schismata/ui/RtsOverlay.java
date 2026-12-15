@@ -146,7 +146,8 @@ final class RtsOverlay {
         Component notice = s.notice();
         if (notice == null) {
             var hit = !s.attackMode() && !s.marquee() && s.canvas(mouseX,mouseY) ? s.pointedBlock(mouseX,mouseY) : null;
-            notice = hit == null ? Component.translatable("schismata.notice.ready")
+            Component hint = s.terrainHint();
+            notice = hit == null ? (hint == null ? Component.translatable("schismata.notice.ready") : hint)
                     : Component.translatable(s.mineMode() ? "schismata.target.mine" : "schismata.target.move",
                         hit.getX(),hit.getY(),hit.getZ());
         }

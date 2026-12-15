@@ -166,10 +166,129 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         c.waitFor(mc -> hasPreviews(mc.gui.screen() instanceof SchismataRtsScreen,
                 mc.gui.screen() instanceof SchismataRtsScreen ? new Session[]{a,b,observer} : new Session[]{b,observer}), 180);
         System.out.println("[SCHISM SMOKE] Additional player appeared in live HUD and RTS; disconnected player tile was removed");
+        testRemoteTerrain(c,a,b);
+        if (dev.exocutor.tandem.schismata.ui.SchismataRts.allowLodBackdrop()) testLodBackdrop(c,a);
         System.out.println("[SCHISM SMOKE] One client: RTS, concurrent movement, queued mining, observer, Z camera handoff");
         c.runOnClient(mc -> mc.disconnect(new net.minecraft.client.gui.screens.TitleScreen(), false));
         c.waitFor(mc -> mc.level == null && Tandem.sessions().isEmpty(), 100);
         publish("done", "true");
+    }
+
+    private void testLodBackdrop(ClientGameTestContext c, Session active) {
+        c.getInput().pressKey(InputConstants.KEY_HOME);
+        c.getInput().pressKey(InputConstants.KEY_I);
+        c.waitFor(mc -> dev.exocutor.tandem.SchismBorrowedView.isDisplayed(active), 180);
+        c.waitTicks(200);
+        screenshot(c, "schismata-voxy-before-unload");
+        publish("prove-lod", "camera stays over original focus while all actors leave live cache");
+        c.waitFor(mc -> Files.exists(signals.resolve("lod-moved")) && mc.player == active.player
+                && active.player.getX() > 500
+                && dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame() != null
+                && dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame().source() == null, 520);
+        c.waitTicks(220);
+        c.runOnClient(mc -> {
+            var view = (SchismataRtsScreen) mc.gui.screen();
+            var frame = dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame();
+            if (frame.source() != null || view.hasLiveTerrainAtFocus()
+                    || Math.abs(frame.pose().position().x) >= 100
+                    || view.pointedBlock(mc.getWindow().getGuiScaledWidth()/2.0, mc.getWindow().getGuiScaledHeight()/2.0) != null)
+                throw new AssertionError("LOD-only view moved or exposed gameplay picking");
+        });
+        screenshot(c, "schismata-voxy-without-live-chunks");
+        System.out.println("[SCHISM SMOKE] Detached view held over previously seen region with no live chunks; optional LOD backdrop on; order picking disabled");
+    }
+
+    private void testRemoteTerrain(ClientGameTestContext c, Session a, Session b) {
+        publish("prepare-terrain", "separated team on private fixture");
+        try {
+            c.waitFor(mc -> Files.exists(signals.resolve("terrain-placed")) && mc.player == a.player
+                    && b.player.getX() > 310 && b.player.onGround()
+                    && !dev.exocutor.tandem.ChunkResidency.loaded(a.level, 20, 0)
+                    && dev.exocutor.tandem.ChunkResidency.loaded(b.level, 20, 0), 500);
+        } catch (Throwable failure) {
+            c.runOnClient(mc -> System.out.println("[SCHISM SMOKE] Source readiness: active=" + Tandem.active().user.getName()
+                    + " A=" + a.player.position() + " B=" + b.player.position()
+                    + " foregroundHas=" + dev.exocutor.tandem.ChunkResidency.loaded(a.level, 20, 0)
+                    + " donorHas=" + dev.exocutor.tandem.ChunkResidency.loaded(b.level, 20, 0)));
+            throw failure;
+        }
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.runOnClient(mc -> ((SchismataRtsScreen) mc.gui.screen()).mouseClicked(new MouseButtonEvent(12, 84,
+                new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0x0040)), false));
+        c.waitFor(mc -> mc.player == a.player && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(b), 300);
+        c.getInput().pressKey(InputConstants.KEY_I);
+        c.waitTicks(10);
+        c.runOnClient(mc -> {
+            var frame = dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame();
+            if (frame.source() != b || !(frame.pose().fov() > 0)
+                    || Math.abs(frame.pose().pitch() - 35.26439f) > 0.1)
+                throw new AssertionError("Isometric-style camera pose did not apply");
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            int w = mc.getWindow().getGuiScaledWidth();
+            int h = mc.getWindow().getGuiScaledHeight();
+            boolean picked = false;
+            outer: for (int y = 35; y < h-32; y += 4) for (int x = Math.clamp(w/3,110,183)+4; x < w-4; x+=4) {
+                var hit = screen.pointedBlock(x,y);
+                if (hit != null && hit.getX() >= 295 && hit.getY() == 184) {
+                    picked = true; break outer;
+                }
+            }
+            if (!picked) throw new AssertionError("No exact loaded donor target from remote projection");
+            if (dev.exocutor.tandem.schismata.TacticalTerrain.resolve(a, null, 170, 0) != null)
+                throw new AssertionError("Unknown gap was treated as a live chunk");
+        });
+        screenshot(c,"schismata-remote-isometric-donor");
+        if (dev.exocutor.tandem.schismata.ui.SchismataRts.supportsNativeCutaway()) {
+            long drawnBefore = dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws();
+            c.getInput().pressKey(InputConstants.KEY_K);
+            c.waitFor(mc -> dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws() > drawnBefore
+                    && dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame().cutaway() != null, 200);
+            c.runOnClient(mc -> {
+                var roof = b.level.getBlockState(new BlockPos(324,194,0));
+                if (roof.isAir()) throw new AssertionError("Visual cutaway removed the real roof");
+            });
+            screenshot(c,"schismata-remote-section-cutaway");
+            c.getInput().pressKey(InputConstants.KEY_K);
+            c.waitFor(mc -> dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame().cutaway() == null, 80);
+            System.out.println("[SCHISM SMOKE] Cutaway omitted actual render sections with original world blocks still present");
+        }
+        var initiallyLoaded = c.computeOnClient(mc -> {
+            var result = new java.util.HashSet<Integer>();
+            for (int x=20;x<32;x++) if (dev.exocutor.tandem.ChunkResidency.loaded(b.level,x,0)) result.add(x);
+            return result;
+        });
+        c.runOnClient(mc -> {
+            if (!SchismataOrders.move(b.id,new BlockPos(338,184,0),false))
+                throw new AssertionError("Remote player did not accept a real-world order");
+        });
+        c.waitFor(mc -> mc.player == a.player && b.player.getX() >= 337.5
+                && SchismataOrders.status(b.id).startsWith("Arrived"), 720);
+        c.waitFor(mc -> {
+            for (int x=20;x<32;x++) {
+                if (!initiallyLoaded.contains(x) && dev.exocutor.tandem.ChunkResidency.loaded(b.level,x,0)
+                        && !dev.exocutor.tandem.ChunkResidency.loaded(a.level,x,0)) return true;
+            }
+            return false;
+        }, 220);
+        publish("verify-terrain", "real chunk stream while current player unchanged");
+        c.waitFor(mc -> Files.exists(signals.resolve("terrain-verified")), 240);
+        System.out.println("[SCHISM SMOKE] Remote live terrain was borrowed without switching; exact picking and I camera passed; real donor movement loaded new server chunks.");
+        c.runOnClient(mc -> {
+            SchismataOrders.move(a.id,new BlockPos(12,184,3),false);
+            SchismataOrders.move(b.id,new BlockPos(319,184,0),false);
+        });
+        c.getInput().holdControl();
+        c.getInput().pressKey(InputConstants.KEY_X);
+        c.getInput().releaseControl();
+        c.waitFor(mc -> !SchismataOrders.hasOrders(a.id) && SchismataOrders.hasOrders(b.id),60);
+        c.getInput().holdControl();
+        c.getInput().holdShift();
+        c.getInput().pressKey(InputConstants.KEY_X);
+        c.getInput().releaseShift();
+        c.getInput().releaseControl();
+        c.waitFor(mc -> !SchismataOrders.hasOrders(a.id) && !SchismataOrders.hasOrders(b.id),60);
+        System.out.println("[SCHISM SMOKE] Ctrl+X clears only current; Ctrl+Shift+X clears all");
     }
 
     private static boolean hasPreviews(boolean tactical, Session... wanted) {

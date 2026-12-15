@@ -15,6 +15,12 @@ public final class TandemFabric implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         Tandem.init();
+        var mods = net.fabricmc.loader.api.FabricLoader.getInstance();
+        dev.exocutor.tandem.schismata.ui.SchismataRts.setOptionalLodAvailable(
+                mods.isModLoaded("voxy") || mods.isModLoaded("distanthorizons"));
+        dev.exocutor.tandem.schismata.ui.SchismataRts.setNativeCutawaySupported(
+                !(mods.isModLoaded("sodium") || mods.isModLoaded("voxy")
+                    || mods.isModLoaded("distanthorizons") || mods.isModLoaded("selective_rendering")));
         KeyMappingHelper.registerKeyMapping(Tandem.SWITCH_KEY);
         KeyMappingHelper.registerKeyMapping(Tandem.CYCLE_KEY);
         KeyMappingHelper.registerKeyMapping(SchismataRts.TOGGLE_KEY);

@@ -26,7 +26,7 @@
   "schismata.target.mine": "挖掘方块：%s, %s, %s",
   "schismata.target.move": "移动到：%s, %s, %s",
   "schismata.hint.select": "框选 · Shift 排队 · Ctrl+右键取样 · M 挖掘 · T 攻击 · X 停止",
-  "schismata.hint.camera": "WASD 平移 · Q/E 旋转 · 滚轮缩放 · Home 回中 · P 预览 · Esc 退出",
+  "schismata.hint.camera": "WASD 平移 · Q/E 旋转 · Ctrl+名单聚焦 · I 等距 · K 剖切 · PgUp/PgDn 层高",
   "schismata.unit.current": "当前角色",
   "schismata.preview.take_control": "接管",
   "schismata.attack": "攻击",
@@ -51,5 +51,18 @@
   "schismata.log.paused": "暂停：%s",
   "schismata.log.resumed": "继续：%s",
   "schismata.log.result": "%s",
-  "schismata.log.no_type": "附近没有已加载的同类目标：%s"
+  "schismata.log.no_type": "附近没有已加载的同类目标：%s",
+  "schismata.terrain.focus": "镜头移到 %s，未切换角色。",
+  "schismata.terrain.lod_only": "此处仅显示远景，不可下令。",
+  "schismata.terrain.none": "没有队员加载这个区域。",
+  "schismata.terrain.ally": "实时地形：%s",
+  "schismata.terrain.wait": "正在显示 %s 的地形",
+  "schismata.camera.iso": "等距风格透视",
+  "schismata.camera.overhead": "俯视透视",
+  "schismata.clear.all": "已清空 %s 名玩家的任务。",
+  "schismata.clear.current": "已清空 %s 的任务。",
+  "schismata.clear.none": "当前角色没有任务。",
+  "schismata.cutaway.status": "隐藏 Y=%s 以上 · PgUp/PgDn 调整层高",
+  "schismata.cutaway.off": "已关闭地形剖切。",
+  "schismata.cutaway.unavailable": "剖切使用原版地形渲染；关闭外部地形渲染模组后再用。"
 }

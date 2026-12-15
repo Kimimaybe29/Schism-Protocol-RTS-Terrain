@@ -15,7 +15,23 @@ public final class SchismataRts {
     public static final KeyMapping TOGGLE_KEY = new KeyMapping("key.schismata.rts", InputConstants.KEY_R,
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("schismata", "controls")));
 
+    private static boolean optionalLod;
+    private static boolean nativeCutaway = true;
+
     private SchismataRts() { }
+
+    public static void setOptionalLodAvailable(boolean installed) { optionalLod = installed; }
+    public static boolean allowLodBackdrop() { return optionalLod; }
+    public static void setNativeCutawaySupported(boolean supported) { nativeCutaway = supported; }
+    public static boolean supportsNativeCutaway() { return nativeCutaway; }
+
+    public static Cutaway nativeCutaway(net.minecraft.client.renderer.LevelRenderer renderer) {
+        if (!nativeCutaway || SchismPictureInPicture.isCapturing()) return null;
+        var t = terrainFrame();
+        if (t == null || t.source() == null || t.source() != Tandem.active()
+                || Minecraft.getInstance().levelRenderer != renderer) return null;
+        return t.cutaway();
+    }
 
     public static boolean toggle(Minecraft client, int action, KeyEvent event) {
         if (action != InputConstants.PRESS || !TOGGLE_KEY.matches(event)) return false;
@@ -41,8 +57,24 @@ public final class SchismataRts {
         if (client == null || client.gameRenderer == null || client.gameRenderer.mainCamera() != camera
                 || SchismPictureInPicture.isCapturing() || !isActive())
             return null;
-        return ((SchismataRtsScreen)client.gui.screen()).cameraPose();
+        return ((SchismataRtsScreen)client.gui.screen()).terrainFrame().pose();
     }
 
-    public record CameraPose(Vec3 position, float yaw, float pitch) { }
+    public static TerrainFrame terrainFrame() {
+        return isActive() ? ((SchismataRtsScreen) Minecraft.getInstance().gui.screen()).terrainFrame() : null;
+    }
+
+    public record TerrainFrame(dev.exocutor.tandem.Session source, CameraPose pose, Cutaway cutaway) { }
+
+    public record Cutaway(int centerChunkX, int centerChunkZ, int ceilingY) {
+        public boolean containsColumn(net.minecraft.core.BlockPos pos) {
+            return Math.abs((pos.getX() >> 4) - centerChunkX) <= 2
+                    && Math.abs((pos.getZ() >> 4) - centerChunkZ) <= 2;
+        }
+        public boolean hidesBlock(net.minecraft.core.BlockPos pos) {
+            return pos.getY() >= ceilingY && containsColumn(pos);
+        }
+        public boolean hidesSection(net.minecraft.core.BlockPos origin) { return hidesBlock(origin); }
+    }
+    public record CameraPose(Vec3 position, float yaw, float pitch, float fov) { }
 }

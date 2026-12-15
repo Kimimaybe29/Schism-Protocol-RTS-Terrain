@@ -6,7 +6,8 @@ param(
     [int]$Port=25575,
     [switch]$ManualLaunch,
     [switch]$ExistingServer,
-    [string]$IasJar
+    [string]$IasJar,
+    [string[]]$ExtraClientMods
 )
 $ErrorActionPreference='Stop'
 if($ExistingServer){$Port=25565}
@@ -32,6 +33,7 @@ if($IasJar){
     $bars+=$ias
 }
 $assets=(Join-Path $env:USERPROFILE '.gradle/caches/fabric-loom/assets').Replace('\','/')
+foreach($extra in $ExtraClientMods) { $bars+=(Resolve-Path -LiteralPath $extra).Path }
 $oldJava=$env:JAVA_HOME
 $env:JAVA_HOME=$JavaHome
 $oldAudio=$env:ALSOFT_DRIVERS
@@ -237,7 +239,42 @@ exit $LASTEXITCODE
     $server.StandardInput.Flush()
     Wait-Until {LogHas $serverLog 'SCHISM_TYPED_ORDERS_VERIFIED'} 16 'Server did not confirm typed attack/mining or preserved non-targets'
     Set-Content -LiteralPath (Join-Path $signals 'combat-verified') -Value 'true'
-    Wait-Until {ClientSignal 'done'} 90 'No switch verification'
+    Wait-Until {ClientSignal 'prepare-terrain'} 60 'Did not reach remote-terrain smoke'
+    $server.StandardInput.WriteLine('forceload add 288 -16 367 15')
+    $server.StandardInput.Flush()
+    Start-Sleep -Seconds 2
+    foreach($command in @(
+        'fill 291 183 -9 360 183 9 minecraft:stone',
+        'fill 291 184 -9 360 186 9 minecraft:air',
+        'setblock 322 183 2 minecraft:gold_block',
+        'fill 309 194 -5 333 194 5 minecraft:stone',
+        'tp SchismataTwo 319.5 184 0.5 -90 0',
+        'say SCHISM_TERRAIN_PLACED'
+    )) {$server.StandardInput.WriteLine($command)}
+    $server.StandardInput.Flush()
+    Wait-Until {LogHas $serverLog 'SCHISM_TERRAIN_PLACED'} 20 'Could not place remote terrain fixture'
+    Set-Content -LiteralPath (Join-Path $signals 'terrain-placed') -Value 'true'
+    Wait-Until {ClientSignal 'verify-terrain'} 105 'Did not complete remote terrain smoke'
+    foreach($command in @(
+        'data get entity SchismataTwo Pos',
+        'execute if entity @a[name=SchismataOne,x=19,y=183,z=3,dx=4,dy=2,dz=1] if entity @a[name=SchismataTwo,x=337,y=183,z=0,dx=4,dy=2,dz=1] run say SCHISM_TERRAIN_VERIFIED'
+    )) {$server.StandardInput.WriteLine($command)}
+    $server.StandardInput.Flush()
+    Wait-Until {LogHas $serverLog 'SCHISM_TERRAIN_VERIFIED'} 20 'Server did not confirm unchanged foreground and moving donor'
+    Set-Content -LiteralPath (Join-Path $signals 'terrain-verified') -Value 'true'
+    if($ExtraClientMods | Where-Object { (Split-Path -Leaf $_) -match '^(voxy|distanthorizons)' }) {
+        Wait-Until {ClientSignal 'prove-lod'} 65 'LOD proof warmup expired'
+        $server.StandardInput.WriteLine('forceload add 560 -16 607 15')
+        $server.StandardInput.Flush()
+        Start-Sleep -Seconds 2
+        foreach($command in 'fill 563 104 -4 595 104 4 minecraft:stone','tp SchismataOne 570 105 0','tp SchismataTwo 580 105 0','tp SchismataView 590 105 0','say SCHISM_LOD_ACTORS_MOVED') {
+            $server.StandardInput.WriteLine($command)
+        }
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_LOD_ACTORS_MOVED'} 20 'Could not move the test actors away from camera'
+        Set-Content -LiteralPath (Join-Path $signals 'lod-moved') -Value 'true'
+    }
+    Wait-Until {ClientSignal 'done'} 45 'No normal shutdown marker'
     if(!$client.WaitForExit(45000)){throw 'Client test did not exit normally'}
     if($client.ExitCode -ne 0){throw "Client exited after test: $($client.ExitCode)"}
     Get-Content -LiteralPath $serverLog | Select-String 'entity data|SCHISM_.*VERIFIED'

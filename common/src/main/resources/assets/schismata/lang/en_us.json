@@ -26,7 +26,7 @@
   "schismata.target.mine": "Mine block: %s, %s, %s",
   "schismata.target.move": "Move here: %s, %s, %s",
   "schismata.hint.select": "Select · Shift queue · Ctrl+right-click sample type · M mine · T attack · X stop",
-  "schismata.hint.camera": "WASD pan · Q/E rotate · Wheel zoom · Home center · P live view · Esc exit",
+  "schismata.hint.camera": "WASD pan · Q/E rotate · Ctrl+roster focus · I iso · K cut · PgUp/PgDn height",
   "schismata.unit.current": "Current player",
   "schismata.preview.take_control": "Take control",
   "schismata.attack": "Attack",
@@ -51,5 +51,18 @@
   "schismata.log.paused": "Paused: %s",
   "schismata.log.resumed": "Resumed: %s",
   "schismata.log.result": "%s",
-  "schismata.log.no_type": "No nearby loaded %s targets"
+  "schismata.log.no_type": "No nearby loaded %s targets",
+  "schismata.terrain.focus": "Camera moved to %s. Active player unchanged.",
+  "schismata.terrain.lod_only": "Distant preview only; no live chunks here.",
+  "schismata.terrain.none": "No teammate has loaded this area.",
+  "schismata.terrain.ally": "Live terrain: %s",
+  "schismata.terrain.wait": "Waiting for %s's live terrain",
+  "schismata.camera.iso": "Isometric-style perspective",
+  "schismata.camera.overhead": "Overhead perspective",
+  "schismata.clear.all": "Cleared tasks for %s player(s).",
+  "schismata.clear.current": "Cleared tasks for %s.",
+  "schismata.clear.none": "Current player has no tasks.",
+  "schismata.cutaway.status": "Cutaway above Y=%s · Page Up/Down changes the height band",
+  "schismata.cutaway.off": "Cutaway off.",
+  "schismata.cutaway.unavailable": "Cutaway uses vanilla terrain. Turn off external terrain renderers to use it."
 }

@@ -2,6 +2,6 @@
   "required": true,
   "package": "dev.exocutor.tandem.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["MinecraftAccess", "GuiAccess", "CommonListenerAccess", "HandshakeAccess", "PacketDispatchMixin", "HandshakeMixin", "MinecraftMixin", "BackgroundPlayerMixin", "BackgroundGuiMixin", "BackgroundSoundMixin", "KeyboardMixin", "DisconnectMixin", "RespawnMixin", "GameRenderStateAccess", "BackgroundParticleMixin", "ClientListenerAccess", "ClientListenerMixin", "ResourcePackMixin", "HolderTagsAccess", "RegistryTagsMixin", "SchismataCameraMixin", "SchismataHandMixin", "SchismataCrosshairMixin", "SchismPipRendererMixin", "SchismPipTargetAccess"],
+  "client": ["MinecraftAccess", "GuiAccess", "CommonListenerAccess", "HandshakeAccess", "PacketDispatchMixin", "HandshakeMixin", "MinecraftMixin", "BackgroundPlayerMixin", "BackgroundGuiMixin", "BackgroundSoundMixin", "KeyboardMixin", "DisconnectMixin", "RespawnMixin", "GameRenderStateAccess", "BackgroundParticleMixin", "ClientListenerAccess", "ClientListenerMixin", "ResourcePackMixin", "HolderTagsAccess", "RegistryTagsMixin", "SchismataCameraMixin", "SchismataHandMixin", "SchismataCrosshairMixin", "SchismPipRendererMixin", "SchismBorrowedViewMixin", "SchismSectionCutawayMixin", "SchismPipTargetAccess"],
   "injectors": { "defaultRequire": 1 }
 }

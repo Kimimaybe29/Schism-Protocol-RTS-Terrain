@@ -2,6 +2,8 @@ package dev.exocutor.tandem.mixin;
 
 import dev.exocutor.tandem.Tandem;
 import dev.exocutor.tandem.schismata.ui.SchismataRts;
+import dev.exocutor.tandem.schismata.SchismataOrders;
+import net.minecraft.network.chat.Component;
 import dev.exocutor.tandem.ui.AccountScreen;
 import dev.exocutor.tandem.ui.SwitchScreen;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -18,7 +20,25 @@ public class KeyboardMixin {
     @Inject(method = "keyPress", at = @At("HEAD"), cancellable = true)
     private void tandem$key(long handle, int action, KeyEvent event, CallbackInfo ci) {
         Minecraft mc = Minecraft.getInstance();
-        if (action != 1 || handle != mc.getWindow().handle()) return;
+        if (action != InputConstants.PRESS || handle != mc.getWindow().handle()) return;
+        if (event.key() == InputConstants.KEY_X && (event.hasControlDownWithQuirk() || mc.hasControlDown())
+                && mc.player != null && mc.level != null && mc.gui.overlay() == null
+                && (mc.gui.screen() == null || SchismataRts.isActive())) {
+            if (event.hasShiftDown() || mc.hasShiftDown()) {
+                int count = SchismataOrders.clearAllOrders();
+                mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.all", count), false);
+            } else {
+                Tandem.trackCurrent();
+                var active = Tandem.active();
+                if (active != null && SchismataOrders.clearOrders(active.id)) {
+                    mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.current", active.user.getName()), false);
+                } else {
+                    mc.gui.hud.setOverlayMessage(Component.translatable("schismata.clear.none"), false);
+                }
+            }
+            ci.cancel();
+            return;
+        }
         if (SchismataRts.toggle(mc, action, event)) {
             ci.cancel();
             return;

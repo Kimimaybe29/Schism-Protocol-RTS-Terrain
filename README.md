@@ -2,6 +2,8 @@
 
 # Schismata（裂格）＋ Schism Protocol（裂解协议）
 
+**0.1.3：** [远地形、等距风格、地下剖切和快捷键](docs/RTS-TERRAIN-0.1.3.md) · [原版实机验证](docs/VALIDATION-0.1.3.md) · [0.1.2 四人、任务与按种类取样](docs/RTS-TASKS-0.1.2.md)
+
 一个 Minecraft 窗口操控一支小队。这一版以 Native / Tandem 的玩家会话为底层，没有通过隐藏、重启或轮流打开多个 Minecraft 客户端来模拟切换。每个队员有自己的服务器连接、玩家、世界和游戏操作状态。客户端只开一次；进入游戏后可以继续加入队员或在队员之间切换。
 
 ## 安装与联机

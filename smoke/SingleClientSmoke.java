@@ -167,6 +167,10 @@ public final class SingleClientSmoke implements FabricClientGameTest {
                 mc.gui.screen() instanceof SchismataRtsScreen ? new Session[]{a,b,observer} : new Session[]{b,observer}), 180);
         System.out.println("[SCHISM SMOKE] Additional player appeared in live HUD and RTS; disconnected player tile was removed");
         testRemoteTerrain(c,a,b);
+        if (dev.exocutor.tandem.schismata.ui.SchismataRts.supportsNativeCutaway()) {
+            testCaveLayers(c,a,b,observer);
+            testLongTypedMining(c,a);
+        }
         if (dev.exocutor.tandem.schismata.ui.SchismataRts.allowLodBackdrop()) testLodBackdrop(c,a);
         System.out.println("[SCHISM SMOKE] One client: RTS, concurrent movement, queued mining, observer, Z camera handoff");
         c.runOnClient(mc -> mc.disconnect(new net.minecraft.client.gui.screens.TitleScreen(), false));
@@ -240,6 +244,10 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         });
         screenshot(c,"schismata-remote-isometric-donor");
         if (dev.exocutor.tandem.schismata.ui.SchismataRts.supportsNativeCutaway()) {
+            if (c.computeOnClient(mc -> cutHeight() != null)) {
+                c.getInput().pressKey(InputConstants.KEY_K);
+                c.waitFor(mc -> cutHeight() == null, 80);
+            }
             long drawnBefore = dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws();
             c.getInput().pressKey(InputConstants.KEY_K);
             c.waitFor(mc -> dev.exocutor.tandem.SchismBorrowedView.omittedSectionDraws() > drawnBefore
@@ -289,6 +297,100 @@ public final class SingleClientSmoke implements FabricClientGameTest {
         c.getInput().releaseControl();
         c.waitFor(mc -> !SchismataOrders.hasOrders(a.id) && !SchismataOrders.hasOrders(b.id),60);
         System.out.println("[SCHISM SMOKE] Ctrl+X clears only current; Ctrl+Shift+X clears all");
+    }
+
+    private static Integer cutHeight() {
+        var frame = dev.exocutor.tandem.schismata.ui.SchismataRts.terrainFrame();
+        return frame == null || frame.cutaway() == null ? null : frame.cutaway().ceilingY();
+    }
+
+    private static boolean hasPointAtY(net.minecraft.client.Minecraft mc, int depth) {
+        if (!(mc.gui.screen() instanceof SchismataRtsScreen screen)) return false;
+        int w = mc.getWindow().getGuiScaledWidth(), h = mc.getWindow().getGuiScaledHeight();
+        for (int y = 33; y < h-32; y+=5) for (int x = Math.clamp(w/3,110,183)+4; x < w-4; x+=5) {
+            var pos = screen.pointedBlock(x,y);
+            if (pos != null && pos.getX() >= 309 && pos.getX() <= 335 && pos.getY() == depth) return true;
+        }
+        return false;
+    }
+
+    private void testCaveLayers(ClientGameTestContext c, Session a, Session b, Session surface) {
+        c.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        c.waitFor(mc -> mc.gui.screen() == null, 100);
+        publish("prepare-cave", "cave y168, solid overhead y185");
+        c.waitFor(mc -> Files.exists(signals.resolve("cave-placed")) && b.player.getY() < 170
+                && b.player.getY() > 166 && b.player.onGround(), 420);
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.runOnClient(mc -> {
+            int panel = Math.clamp(mc.getWindow().getGuiScaledWidth()/3,110,183);
+            ((SchismataRtsScreen) mc.gui.screen()).mouseClicked(new MouseButtonEvent(panel-14, 84,
+                    new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT,0)), false);
+        });
+        c.getInput().pressKey(InputConstants.KEY_M);
+        c.waitFor(mc -> mc.player == a.player && Integer.valueOf(176).equals(cutHeight())
+                && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(b) && hasPointAtY(mc,167), 360);
+        var before = c.computeOnClient(mc -> {
+            var shot = SchismPictureInPicture.frameSample(b.id,true);
+            return shot == null ? 0L : shot.sequence();
+        });
+        c.waitFor(mc -> {
+            var shot = SchismPictureInPicture.frameSample(b.id,true);
+            var surfaceShot = SchismPictureInPicture.frameSample(surface.id,true);
+            return shot != null && shot.sequence() > before && shot.underCeiling() && !shot.spectator()
+                    && shot.cameraPosition().y < 172 && shot.compiledNearbySections() > 0
+                    && surfaceShot != null && !surfaceShot.underCeiling();
+        }, 300);
+        screenshot(c,"schismata-cave-located-live-pip");
+        c.getInput().pressKey(InputConstants.KEY_PAGEUP);
+        c.waitFor(mc -> Integer.valueOf(192).equals(cutHeight()) && hasPointAtY(mc,185),160);
+        screenshot(c,"schismata-cave-layer-raised");
+        c.getInput().pressKey(InputConstants.KEY_PAGEDOWN);
+        c.waitFor(mc -> Integer.valueOf(176).equals(cutHeight()) && hasPointAtY(mc,167),160);
+        screenshot(c,"schismata-cave-layer-lowered");
+        c.getInput().pressKey(InputConstants.KEY_K);
+        c.waitFor(mc -> cutHeight() == null && hasPointAtY(mc,185),160);
+        c.runOnClient(mc -> {
+            if (b.level.getBlockState(new BlockPos(324,185,0)).isAir())
+                throw new AssertionError("Cutaway must not remove roof from the actual world");
+        });
+        System.out.println("[SCHISM SMOKE] Rosters located cave player without switching. Fresh cave/surface PiPs; PgUp exposed Y185 and PgDn Y167; K restored intact roof.");
+        c.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        c.waitFor(mc -> mc.gui.screen() == null, 80);
+    }
+
+    private void testLongTypedMining(ClientGameTestContext c, Session actor) {
+        publish("prepare-batch", "embedded target positions x22, 28 and 34");
+        var near = new BlockPos(22,183,3);
+        var strip = new BlockPos[]{near,new BlockPos(28,183,3),new BlockPos(34,183,3)};
+        var untouched = new BlockPos(29,183,4);
+        c.waitFor(mc -> Files.exists(signals.resolve("batch-placed")) && mc.player == actor.player
+                && actor.player.getX() < 21 && actor.player.onGround()
+                && java.util.Arrays.stream(strip).allMatch(p -> actor.level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.DIRT)), 400);
+        c.getInput().pressKey(InputConstants.KEY_R);
+        c.waitForScreen(SchismataRtsScreen.class);
+        c.getInput().pressKey(InputConstants.KEY_M);
+        c.waitTicks(10);
+        c.runOnClient(mc -> {
+            var screen = (SchismataRtsScreen) mc.gui.screen();
+            screen.mouseClicked(new MouseButtonEvent(12, 61, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT,0)), false);
+            if (actor.player.getEyePosition().distanceTo(net.minecraft.world.phys.Vec3.atCenterOf(strip[1])) < 7)
+                throw new AssertionError("Far target was not far at dispatch");
+            clickFixture(c, screen, null, near, 0x0040);
+        });
+        try {
+            c.waitFor(mc -> java.util.Arrays.stream(strip).allMatch(p -> actor.level.getBlockState(p).isAir())
+                    && actor.level.getBlockState(untouched).is(net.minecraft.world.level.block.Blocks.SANDSTONE), 1200);
+        } catch (Throwable failure) {
+            c.runOnClient(mc -> System.out.println("[SCHISM SMOKE] Batch diagnostic: actor=" + actor.player.position()
+                    + " current=" + SchismataOrders.status(actor.id) + " queue=" + SchismataOrders.queue(actor.id)
+                    + " remaining=" + java.util.Arrays.stream(strip).map(p -> actor.level.getBlockState(p).toString()).toList()));
+            throw failure;
+        }
+        screenshot(c,"schismata-batch-mining");
+        publish("verify-batch","only 3 dirt targets removed; other block intact");
+        c.waitFor(mc -> Files.exists(signals.resolve("batch-verified")), 240);
+        System.out.println("[SCHISM SMOKE] One typed mouse order moved to three embedded matches out to 14 blocks, preserving the nonmatching block.");
     }
 
     private static boolean hasPreviews(boolean tactical, Session... wanted) {

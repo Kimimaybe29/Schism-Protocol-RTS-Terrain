@@ -73,7 +73,9 @@ public final class SchismataRtsScreen extends Screen {
             return Component.translatable(SchismataRts.allowLodBackdrop()
                     ? "schismata.terrain.lod_only" : "schismata.terrain.none");
         if (frame.cutaway() != null && dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source()))
-            return Component.translatable("schismata.cutaway.status", frame.cutaway().ceilingY());
+            return tactical.automaticCave()
+                    ? Component.translatable("schismata.terrain.cave_focus", tactical.focusDepth(), frame.cutaway().ceilingY())
+                    : Component.translatable("schismata.cutaway.status", frame.cutaway().ceilingY());
         if (frame.source() != Tandem.active())
             return Component.translatable(dev.exocutor.tandem.SchismBorrowedView.isDisplayed(frame.source())
                     ? "schismata.terrain.ally" : "schismata.terrain.wait", frame.source().user.getName());
@@ -131,9 +133,9 @@ public final class SchismataRtsScreen extends Screen {
                 }
                 return true;
             }
-            case InputConstants.KEY_PAGEUP, InputConstants.KEY_PAGEDOWN -> {
-                if (!tactical.changeCutaway(e.key() == InputConstants.KEY_PAGEUP ? 1 : -1)) return super.keyPressed(e);
-                say("schismata.cutaway.status", tactical.cutaway().ceilingY());
+            case InputConstants.KEY_PAGEUP, InputConstants.KEY_PAGEDOWN,
+                    InputConstants.KEY_LBRACKET, InputConstants.KEY_RBRACKET -> {
+                stepLayer(e.key() == InputConstants.KEY_PAGEUP || e.key() == InputConstants.KEY_RBRACKET ? 1 : -1);
                 return true;
             }
             case InputConstants.KEY_I -> {
@@ -146,6 +148,12 @@ public final class SchismataRtsScreen extends Screen {
                     InputConstants.KEY_Q, InputConstants.KEY_E -> { keys.add(e.key()); return true; }
             default -> { return super.keyPressed(e); }
         }
+    }
+
+    private void stepLayer(int direction) {
+        if (!SchismataRts.supportsNativeCutaway()) say("schismata.cutaway.unavailable");
+        else if (tactical.changeCutaway(direction)) say("schismata.cutaway.status", tactical.cutaway().ceilingY());
+        else say("schismata.terrain.none");
     }
 
     @Override public boolean keyReleased(KeyEvent e) {
@@ -172,6 +180,7 @@ public final class SchismataRtsScreen extends Screen {
 
     int panel() { return Math.clamp(width / 3, 110, 183); }
     int rows() { return Math.max(1, (height - ROSTER_TOP - FOOTER - 13) / ROW); }
+    boolean locateColumn(double x) { return x >= panel() - 24 && x <= panel() - 3; }
     int w() { return width; }
     int h() { return height; }
     int firstRow() { return first; }
@@ -223,6 +232,10 @@ public final class SchismataRtsScreen extends Screen {
                 return true;
             }
             if (y < HEADER && x >= width - 30) { onClose(); return true; }
+            if (y >= 6 && y < 22 && x >= width - 74 && x < width - 32) {
+                stepLayer(x >= width - 52 ? 1 : -1);
+                return true;
+            }
             if (x <= panel() && y >= 30 && y < 48) {
                 if (x < panel()/4.0) { mine = false; attack = false; }
                 else if (x < panel()/2.0) { mine = true; attack = false; }
@@ -232,9 +245,13 @@ public final class SchismataRtsScreen extends Screen {
             }
             var unit = rowAt(x,y);
             if (unit != null) {
-                if (event.hasControlDownWithQuirk() && unit.ready() && sameWorld(unit)) {
-                    tactical.focus(unit.x(), unit.y(), unit.z());
-                    say("schismata.terrain.focus", unit.name());
+                if (event.hasControlDownWithQuirk() || owner.hasControlDown() || locateColumn(x)) {
+                    if (unit.ready() && sameWorld(unit)) {
+                        tactical.focus(unit.x(), unit.y(), unit.z());
+                        if (tactical.automaticCave())
+                            say("schismata.terrain.cave_located", unit.name(), tactical.focusDepth());
+                        else say("schismata.terrain.focus", unit.name());
+                    }
                     return true;
                 }
                 selectUnit(unit, event.hasShiftDown());
@@ -254,7 +271,7 @@ public final class SchismataRtsScreen extends Screen {
         } else if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
             var unit = rowAt(x,y);
             if (unit != null) { pin(unit); return true; }
-            if (canvas(x,y)) { issue(x, y, event.hasShiftDown(), event.hasControlDownWithQuirk()); return true; }
+            if (canvas(x,y)) { issue(x, y, event.hasShiftDown() || owner.hasShiftDown(), event.hasControlDownWithQuirk() || owner.hasControlDown()); return true; }
         }
         return event.button() == InputConstants.MOUSE_BUTTON_MIDDLE && canvas(x,y);
     }
@@ -347,7 +364,7 @@ public final class SchismataRtsScreen extends Screen {
             var sample = displayedLevel.getBlockState(target);
             var kind = BuiltInRegistries.BLOCK.getKey(sample.getBlock());
             int orders = 0;
-            for (var unit : units) orders += SchismataOrders.mineType(unit.id(), kind, dimension, append);
+            for (var unit : units) orders += SchismataOrders.mineType(unit.id(), kind, target, dimension, append);
             if (orders == 0) { say("schismata.notice.no_type"); return; }
             markAt(target);
             say("schismata.notice.mine_type", orders, sample.getBlock().getName());

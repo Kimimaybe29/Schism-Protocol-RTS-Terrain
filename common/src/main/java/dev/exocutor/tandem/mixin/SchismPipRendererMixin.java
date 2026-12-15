@@ -6,6 +6,7 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.Lightmap;
+import net.minecraft.client.renderer.fog.FogRenderer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Mutable;
@@ -19,6 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class SchismPipRendererMixin implements SchismPipRendererAccess {
     @Shadow @Final @Mutable private Camera mainCamera;
     @Shadow @Final @Mutable private Lightmap lightmap;
+    @Shadow @Final @Mutable private FogRenderer fogRenderer;
 
     @Override public Camera schism$pipCamera(Camera selected) {
         Camera previous = mainCamera;
@@ -29,6 +31,12 @@ abstract class SchismPipRendererMixin implements SchismPipRendererAccess {
     @Override public Lightmap schism$pipLightmap(Lightmap selected) {
         Lightmap previous = lightmap;
         lightmap = selected;
+        return previous;
+    }
+
+    @Override public FogRenderer schism$pipFog(FogRenderer selected) {
+        FogRenderer previous = fogRenderer;
+        fogRenderer = selected;
         return previous;
     }
 

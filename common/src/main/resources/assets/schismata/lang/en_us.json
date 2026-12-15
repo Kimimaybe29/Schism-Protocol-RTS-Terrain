@@ -1,4 +1,9 @@
 {
+  "schismata.roster.locate": "Locate player without taking control",
+  "schismata.cutaway.lower": "Lower cutaway (PgDn or [)",
+  "schismata.cutaway.raise": "Raise cutaway (PgUp or ])",
+  "schismata.terrain.cave_focus": "Underground focus: player Y=%s, cutaway ceiling Y=%s",
+  "schismata.terrain.cave_located": "Located %s underground (Y=%s); overhead cutaway enabled",
   "key.schismata.rts": "Schismata tactical view",
   "key.category.schismata.controls": "Schismata",
   "schismata.title": "SCHISMATA | Tactical View",

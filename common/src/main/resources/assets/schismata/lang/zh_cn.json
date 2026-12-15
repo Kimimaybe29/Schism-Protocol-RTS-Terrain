@@ -1,4 +1,9 @@
 {
+  "schismata.roster.locate": "定位角色（不接管）",
+  "schismata.cutaway.lower": "降低剖切高度（PgDn 或 [）",
+  "schismata.cutaway.raise": "升高剖切高度（PgUp 或 ]）",
+  "schismata.terrain.cave_focus": "地下聚焦：角色 Y=%s，剖切高度 Y=%s",
+  "schismata.terrain.cave_located": "已定位地下角色 %s（Y=%s），自动切开上方地层",
   "key.schismata.rts": "裂格战术视角",
   "key.category.schismata.controls": "裂格",
   "schismata.title": "裂格 | 战术视角",

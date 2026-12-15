@@ -100,8 +100,12 @@ public final class Tandem {
     }
 
     public static MineResult requestTaskMine(Session target, BlockPos pos) {
+        return requestTaskMine(target, pos, null);
+    }
+
+    public static MineResult requestTaskMine(Session target, BlockPos pos, Identifier expectedType) {
         if (!canAutomateTask(target)) return MineResult.BLOCKED;
-        var result = target.taskMining.request(target, pos);
+        var result = target.taskMining.request(target, pos, expectedType);
         if (result == MineResult.RUNNING) target.taskCombat.cancel();
         return result;
     }

@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.resources.Identifier;
 
 /**
  * Exp02: drive genuine Tandem sessions without creating a window, client, connection or player.
@@ -104,10 +105,15 @@ public final class SchismRuntime {
     /** Try one explicit survival block via vanilla reach/visibility; renew each client tick while active.
      * DONE is the client's observed block state; a later server correction can still reverse it. */
     public static MineResult mine(UUID id, BlockPos target) {
+        return mine(id, target, null);
+    }
+
+    /** Optionally bind the expected block identifier through the final vanilla action tick. */
+    public static MineResult mine(UUID id, BlockPos target, Identifier expectedType) {
         requireThread();
         Objects.requireNonNull(target);
         var s = find(id);
-        return s == null ? MineResult.BLOCKED : Tandem.requestTaskMine(s, target);
+        return s == null ? MineResult.BLOCKED : Tandem.requestTaskMine(s, target, expectedType);
     }
 
     public static void cancelMine(UUID id) {

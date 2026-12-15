@@ -262,7 +262,41 @@ exit $LASTEXITCODE
     $server.StandardInput.Flush()
     Wait-Until {LogHas $serverLog 'SCHISM_TERRAIN_VERIFIED'} 20 'Server did not confirm unchanged foreground and moving donor'
     Set-Content -LiteralPath (Join-Path $signals 'terrain-verified') -Value 'true'
-    if($ExtraClientMods | Where-Object { (Split-Path -Leaf $_) -match '^(voxy|distanthorizons)' }) {
+    if(!($ExtraClientMods | Where-Object { $_ -and (Split-Path -Leaf $_) -match '^(voxy|sodium|distanthorizons|selective)' })) {
+        Wait-Until {ClientSignal 'prepare-cave'} 42 'Did not reach cave/layer fixture'
+        foreach($command in @(
+            'fill 309 167 -8 337 167 8 minecraft:lime_concrete',
+            'fill 309 168 -8 337 184 8 minecraft:air',
+            'fill 309 185 -8 337 185 8 minecraft:red_concrete',
+            'fill 331 168 -5 331 172 5 minecraft:blue_concrete',
+            'fill 330 167 -5 330 167 5 minecraft:sea_lantern',
+            'tp SchismataTwo 321.5 168 0.5 -90 0',
+            'say SCHISM_CAVE_PLACED'
+        )) {$server.StandardInput.WriteLine($command)}
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_CAVE_PLACED'} 16 'Could not place cave fixture'
+        Set-Content -LiteralPath (Join-Path $signals 'cave-placed') -Value 'true'
+        Wait-Until {ClientSignal 'prepare-batch'} 66 'Did not complete cave/layer fixture'
+        foreach($command in @(
+            'fill 17 183 1 38 183 5 minecraft:stone',
+            'fill 17 184 1 38 188 5 minecraft:air',
+            'setblock 22 183 3 minecraft:dirt',
+            'setblock 28 183 3 minecraft:dirt',
+            'setblock 34 183 3 minecraft:dirt',
+            'setblock 29 183 4 minecraft:sandstone',
+            'tp SchismataOne 20.5 184 3.5 -90 0',
+            'say SCHISM_BATCH_PLACED'
+        )) {$server.StandardInput.WriteLine($command)}
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_BATCH_PLACED'} 16 'Could not place embedded targets'
+        Set-Content -LiteralPath (Join-Path $signals 'batch-placed') -Value 'true'
+        Wait-Until {ClientSignal 'verify-batch'} 82 'Batch did not break all distant targets'
+        $server.StandardInput.WriteLine('execute if block 22 183 3 minecraft:air if block 28 183 3 minecraft:air if block 34 183 3 minecraft:air if block 29 183 4 minecraft:sandstone if block 33 183 4 minecraft:stone run say SCHISM_LONG_BATCH_VERIFIED')
+        $server.StandardInput.Flush()
+        Wait-Until {LogHas $serverLog 'SCHISM_LONG_BATCH_VERIFIED'} 16 'Server did not confirm all and only matching embedded blocks'
+        Set-Content -LiteralPath (Join-Path $signals 'batch-verified') -Value 'true'
+    }
+    if($ExtraClientMods | Where-Object { $_ -and (Split-Path -Leaf $_) -match '^(voxy|distanthorizons)' }) {
         Wait-Until {ClientSignal 'prove-lod'} 65 'LOD proof warmup expired'
         $server.StandardInput.WriteLine('forceload add 560 -16 607 15')
         $server.StandardInput.Flush()

@@ -2,7 +2,11 @@ package dev.exocutor.tandem.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import dev.exocutor.tandem.ChunkResidency;
 import dev.exocutor.tandem.SchismBorrowedView;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
 import dev.exocutor.tandem.SchismPictureInPicture;
 import dev.exocutor.tandem.Tandem;
 import dev.exocutor.tandem.schismata.ui.SchismataRts;
@@ -39,8 +43,29 @@ abstract class SchismSectionCutawayMixin {
                 omitted++;
             } else if (kept != null) kept.add(section);
         }
-        if (kept == null) return visible;
-        SchismBorrowedView.recordSectionOmissions(omitted);
-        return kept;
+        if (omitted > 0) SchismBorrowedView.recordSectionOmissions(omitted);
+        // Native occlusion treats the roof as present even when the draw pass hides it.
+        // Supplement only nearby resident, in-frustum sections below the cut, in this draw list.
+        // Never mutate vanilla visibility, graphics data, block physics or another view.
+        var area = renderer.viewArea();
+        var client = Minecraft.getInstance();
+        var level = client.level;
+        var frustum = client.gameRenderer.mainCamera().getCullFrustum();
+        if (area == null || level == null || frustum == null) return kept == null ? visible : kept;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                int sx = cutaway.centerChunkX() + dx, sz = cutaway.centerChunkZ() + dz;
+                if (!ChunkResidency.loaded(level, sx, sz)) continue;
+                for (int y = cutaway.ceilingY() - 16; y >= cutaway.ceilingY() - 48 && y >= level.getMinY(); y -= 16) {
+                    var pos = new BlockPos(sx << 4, y, sz << 4);
+                    var section = area.getRenderSectionAt(pos);
+                    if (section == null || !section.getRenderOrigin().equals(pos)
+                            || !frustum.isVisible(new AABB(pos.getX(), y, pos.getZ(), pos.getX()+16, y+16, pos.getZ()+16))) continue;
+                    if (kept == null) kept = new ObjectArrayList<>(visible);
+                    if (!kept.contains(section)) kept.add(section);
+                }
+            }
+        }
+        return kept == null ? visible : kept;
     }
 }

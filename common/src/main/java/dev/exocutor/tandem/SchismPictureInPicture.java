@@ -12,6 +12,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.exocutor.tandem.mixin.SchismPipTargetAccess;
 import dev.exocutor.tandem.schismata.SchismataOrders;
 import dev.exocutor.tandem.schismata.ui.SchismataRts;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.DeltaTracker;
@@ -25,13 +26,20 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.GlobalSettingsUniform;
 import net.minecraft.client.renderer.Lightmap;
 import net.minecraft.client.renderer.LightmapRenderStateExtractor;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.fog.FogRenderer;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Vector4f;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,6 +55,7 @@ public final class SchismPictureInPicture {
     private static final long RETRY_INTERVAL_NS = 2_000_000_000L;
     private static final int THUMBNAIL_LONG_EDGE = 384;
     private static final int MAX_TILE_WIDTH = 174;
+    private static final int CAVE_SECTION_RADIUS = 2;
     private static final Vector4f CLEAR = new Vector4f(0, 0, 0, 1);
     private static final Map<UUID, Frame> FRAMES = new HashMap<>();
 
@@ -101,6 +110,19 @@ public final class SchismPictureInPicture {
         Frame frame = FRAMES.get(id);
         return frame != null && !drawing && current(frame, tactical) && frame.valid;
     }
+
+    /** Metadata from the last actual rendered capture, not from the controlled player's camera. */
+    public static FrameSample frameSample(UUID id) {
+        return frameSample(id, false);
+    }
+
+    public static FrameSample frameSample(UUID id, boolean tactical) {
+        Frame frame = FRAMES.get(id);
+        return frame != null && !drawing && frame.valid && current(frame, tactical) ? frame.sample : null;
+    }
+
+    public record FrameSample(long sequence, Vec3 cameraPosition, boolean underCeiling, boolean spectator,
+                              boolean eyeInSolid, int addedNearbySections, int compiledNearbySections) {}
 
     private static boolean current(Frame frame, boolean tactical) {
         return (tactical || frame.session != Tandem.active()) && frame.session.ready()
@@ -376,9 +398,11 @@ public final class SchismPictureInPicture {
         try {
             allocate(renderer, mc, main);
             frame.sizeFor(main);
+            frame.sample = null;
             Tandem.inSession(selected, () -> renderSession(renderer, mc, selected, activeLevel, delta, main, frame));
+            frame.valid = frame.sample != null;
+            if (!frame.valid) return;
             if (frame.completed == 0) Tandem.LOG.debug("Schismata live preview rendered from {}", selected.user.getName());
-            frame.valid = true;
             frame.retryAt = 0;
             frame.completed++;
             capturedFrames++;
@@ -419,6 +443,8 @@ public final class SchismPictureInPicture {
         boolean valid;
         long retryAt;
         long completed;
+        long lastCameraTick;
+        FrameSample sample;
 
         Frame(Session session) {
             this.session = session;
@@ -454,6 +480,7 @@ public final class SchismPictureInPicture {
         Camera camera = frame.camera;
         var cameraPrevious = access.schism$pipCamera(camera);
         var lightPrevious = access.schism$pipLightmap(lightmap);
+        var fogPrevious = access.schism$pipFog(fog);
         var priorProjection = RenderSystem.getProjectionMatrixBuffer();
         var priorProjectionType = RenderSystem.getProjectionType();
         var priorGlobals = RenderSystem.getGlobalSettingsUniform();
@@ -461,6 +488,8 @@ public final class SchismPictureInPicture {
         boolean previousWorldRendering = gs.shouldRenderLevel;
         var foregroundTextures = Attachments.of(main);
         var cameraType = mc.options.getCameraType();
+        var state = selected.render.state;
+        var previousCameraState = state.cameraRenderState;
         try {
             // Do not inherit F5 or the tactical camera's pose into a first-person feed.
             mc.options.setCameraType(CameraType.FIRST_PERSON);
@@ -470,13 +499,23 @@ public final class SchismPictureInPicture {
             renderer.setLevel(selected.level);
             boolean newSubject = camera.entity() != selected.player;
             camera.setEntity(selected.player);
-            for (int i = 0; i < (newSubject ? 12 : 1); i++) camera.tick();
+            long tick = selected.logicalTicks();
+            int cameraTicks = newSubject ? 12 : (int) Math.clamp(tick - frame.lastCameraTick, 0, 12);
+            for (int i = 0; i < cameraTicks; i++) camera.tick();
+            frame.lastCameraTick = tick;
             camera.update(delta);
+            BlockPos eye = camera.blockPosition();
+            if (!ChunkResidency.loaded(frame.level, eye)) return;
+            boolean underCeiling = eye.getY() < frame.level.getHeight(
+                    Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, eye.getX(), eye.getZ());
+            boolean eyeInSolid = frame.level.getBlockState(eye).isSolidRender();
 
             gs.shouldRenderLevel = true;
             access.schism$pipExtractOptions();
-            var state = selected.render.state;
-            CameraRenderState cameraState = state.cameraRenderState;
+            // The asynchronous vanilla section graph retains the camera-state reference.
+            // Do not let a subsequent overhead/foreground extract replace this eye's matrices.
+            CameraRenderState cameraState = new CameraRenderState();
+            state.cameraRenderState = cameraState;
             camera.extractRenderState(cameraState, delta);
             if (!cameraState.isFirstPerson || camera.isDetached() || camera.entity() != selected.player)
                 throw new IllegalStateException("preview camera is not attached first-person for its session");
@@ -498,9 +537,15 @@ public final class SchismPictureInPicture {
                     gs.optionsRenderState.textureFiltering == net.minecraft.client.TextureFilteringMethod.RGSS);
             RenderSystem.setProjectionMatrix(projection.getBuffer(cameraState.projectionMatrix), ProjectionType.PERSPECTIVE);
             fog.updateBuffer(cameraState.fogData);
-            try (var collection = mc.levelRenderer.collectPerFrameRenderThreadGizmos()) {
+            int nearbyAdded, nearbyCompiled;
+            try (var nearby = underCeiling
+                        ? NearbyVisibility.include(mc.levelRenderer, frame.level, camera, eye)
+                        : NearbyVisibility.NONE;
+                 var collection = mc.levelRenderer.collectPerFrameRenderThreadGizmos()) {
                 mc.levelRenderer.render(pool, false, cameraState, fog.getBuffer(FogRenderer.FogMode.WORLD),
                         cameraState.fogData.color, true, false);
+                nearbyAdded = nearby.added();
+                nearbyCompiled = nearby.compiled;
             }
             mc.levelRenderer.endFrame();
             fog.endFrame();
@@ -508,15 +553,79 @@ public final class SchismPictureInPicture {
             // Vanilla screen-quad blit scales GPU-side; no screenshot or CPU readback.
             RenderSystem.getDevice().createCommandEncoder().clearColorTexture(frame.thumbnail.getColorTexture(), CLEAR);
             scratch.blitAndBlendToTexture(frame.thumbnail.getColorTextureView(), null);
+            frame.sample = new FrameSample(frame.completed + 1, camera.position(), underCeiling,
+                    selected.player.isSpectator(), eyeInSolid, nearbyAdded, nearbyCompiled);
         } finally {
+            state.cameraRenderState = previousCameraState;
             foregroundTextures.bind(main);
             mc.options.setCameraType(cameraType);
             gs.shouldRenderLevel = previousWorldRendering;
             access.schism$pipCamera(cameraPrevious);
             access.schism$pipLightmap(lightPrevious);
+            access.schism$pipFog(fogPrevious);
             renderer.setLevel(activeLevel);
             RenderSystem.setProjectionMatrix(priorProjection, priorProjectionType);
             RenderSystem.setGlobalSettingsUniform(priorGlobals);
+        }
+    }
+
+    /**
+     * An aerial RTS pass can own the cached visibility graph for this same renderer.
+     * In an enclosed first-person view seed its immediate draw list from actually loaded
+     * source-camera sections, not that aerial graph. Depth/fog still apply normally;
+     * this creates no mesh, loads no chunk, and restores the shared list after this pass.
+     */
+    private static final class NearbyVisibility implements AutoCloseable {
+        static final NearbyVisibility NONE = new NearbyVisibility(null);
+        private final ObjectArrayList<RenderSection> sections;
+        private final int originalCount;
+        private int compiled;
+
+        private NearbyVisibility(ObjectArrayList<RenderSection> sections) {
+            this.sections = sections;
+            originalCount = sections == null ? 0 : sections.size();
+        }
+
+        static NearbyVisibility include(LevelRenderer renderer, ClientLevel level, Camera camera, BlockPos eye) {
+            var area = renderer.viewArea();
+            if (area == null) return NONE; // Another renderer (e.g. Sodium) owns chunk visibility.
+            var result = new NearbyVisibility(renderer.visibleSections());
+            try {
+                var included = Collections.newSetFromMap(new IdentityHashMap<RenderSection, Boolean>());
+                included.addAll(result.sections);
+                var frustum = camera.getCullFrustum();
+                int eyeX = eye.getX() >> 4, eyeY = eye.getY() >> 4, eyeZ = eye.getZ() >> 4;
+                var origin = new BlockPos.MutableBlockPos();
+                for (int dx = -CAVE_SECTION_RADIUS; dx <= CAVE_SECTION_RADIUS; dx++) {
+                    for (int dz = -CAVE_SECTION_RADIUS; dz <= CAVE_SECTION_RADIUS; dz++) {
+                        int cx = eyeX + dx, cz = eyeZ + dz;
+                        if (!ChunkResidency.loaded(level, cx, cz)) continue;
+                        for (int dy = -CAVE_SECTION_RADIUS; dy <= CAVE_SECTION_RADIUS; dy++) {
+                            int cy = eyeY + dy;
+                            origin.set(cx << 4, cy << 4, cz << 4);
+                            var section = area.getRenderSectionAt(origin);
+                            if (section == null || !origin.equals(section.getRenderOrigin())
+                                    || (!section.getBoundingBox().contains(camera.position())
+                                        && !frustum.isVisible(section.getBoundingBox()))) continue;
+                            if (section.getSectionMesh().hasRenderableLayers()) result.compiled++;
+                            if (included.add(section)) result.sections.add(section);
+                        }
+                    }
+                }
+                return result;
+            } catch (RuntimeException | Error failure) {
+                result.close();
+                throw failure;
+            }
+        }
+
+        int added() {
+            return sections == null ? 0 : Math.max(0, sections.size() - originalCount);
+        }
+
+        @Override public void close() {
+            if (sections != null && sections.size() > originalCount)
+                sections.removeElements(originalCount, sections.size());
         }
     }
 

@@ -112,6 +112,11 @@ final class RtsOverlay {
         g.fill(w-26,6,w-5,22,LIGHT);
         g.centeredText(f,"×",w-16,9,BEIGE);
 
+        if (SchismataRts.supportsNativeCutaway()) {
+            drawLayerButton(g, f, w-74, "-", "schismata.cutaway.lower", mouseX, mouseY);
+            drawLayerButton(g, f, w-52, "+", "schismata.cutaway.raise", mouseX, mouseY);
+        }
+
         final int part = panel / 4;
         chip(g, f, 3, part - 1, "schismata.move", !s.mineMode() && !s.attackMode());
         chip(g, f, part + 1, 2 * part - 1, "schismata.mine", s.mineMode());
@@ -126,14 +131,22 @@ final class RtsOverlay {
             g.fill(3,y,panel-3,y+20,chosen ? 0xdf304e42 : 0x87313c37);
             if (chosen) g.fill(3,y,5,y+20,color);
             boolean pinned=u.id().equals(SchismPictureInPicture.target());
-            String name=f.plainSubstrByWidth(u.name(),panel-19-(pinned?8:0));
+            String name=f.plainSubstrByWidth(u.name(),panel-39-(pinned?8:0));
             g.text(f,name,8,y+2,BEIGE);
-            if (pinned) g.text(f,"◆",panel-13,y+2,GOLD);
+            if (pinned) g.text(f,"◆",panel-34,y+2,GOLD);
             String state = !u.ready() ? Component.translatable("schismata.unit.offline").getString()
                     : !inWorld ? Component.translatable("schismata.unit.other_world").getString()
                     : SchismataOrders.status(u.id());
             if (state == null || state.isBlank()) state=Component.translatable(active ? "schismata.unit.current" : "schismata.unit.idle").getString();
-            g.text(f,f.plainSubstrByWidth(state,panel-16),8,y+12,color);
+            g.text(f,f.plainSubstrByWidth(state,panel-34),8,y+12,color);
+            if (u.ready() && inWorld) {
+                boolean hover = s.locateColumn(mouseX) && mouseY >= y && mouseY < y + SchismataRtsScreen.ROW;
+                int cx = panel - 14, cy = y + 10;
+                g.fill(panel-24,y+1,panel-4,y+19,hover ? LIGHT : DARK);
+                g.outline(cx-4,cy-4,9,9,hover ? GOLD : TEAL);
+                g.fill(cx-1,cy-1,cx+2,cy+2,hover ? GOLD : TEAL);
+                if (hover) g.setTooltipForNextFrame(f, Component.translatable("schismata.roster.locate"), mouseX, mouseY);
+            }
         }
 
         for (var tile : previewTiles(s)) {
@@ -154,6 +167,15 @@ final class RtsOverlay {
         line(g,f,notice,7,h-28,w-14,GOLD);
         line(g,f,Component.translatable("schismata.hint.select"),7,h-18,w-14,BEIGE);
         line(g,f,Component.translatable("schismata.hint.camera"),7,h-8,w-14,DIM);
+    }
+
+    private static void drawLayerButton(GuiGraphicsExtractor g, Font f, int x, String icon,
+            String hint, int mouseX, int mouseY) {
+        boolean hover = mouseX >= x && mouseX < x + 20 && mouseY >= 6 && mouseY < 22;
+        g.fill(x,6,x+20,22,hover ? LIGHT : DARK);
+        g.outline(x,6,20,16,hover ? GOLD : TEAL);
+        g.centeredText(f,icon,x+10,9,hover ? GOLD : BEIGE);
+        if (hover) g.setTooltipForNextFrame(f,Component.translatable(hint),mouseX,mouseY);
     }
 
     private static void chip(GuiGraphicsExtractor g, Font f, int x, int right, String key, boolean active) {

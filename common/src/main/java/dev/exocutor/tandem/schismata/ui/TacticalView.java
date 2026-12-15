@@ -25,6 +25,7 @@ final class TacticalView {
     private TacticalTerrain.Source preferred;
     private boolean isometric;
     private Integer cutCeiling;
+    private boolean automaticCave;
     private double focusPlayerY;
     private Double lastSurface;
     private final Minecraft client;
@@ -47,8 +48,17 @@ final class TacticalView {
         centerZ = z;
         lastSurface = y;
         focusPlayerY = y;
-        if (cutCeiling != null) cutCeiling = ceilingFor(y);
+        if (automaticCave) cutCeiling = null;
+        automaticCave = false;
         preferred = null;
+        var terrain = source();
+        if (SchismataRts.supportsNativeCutaway() && terrain != null && isBelowRoof(terrain.level(), x, y, z)) {
+            automaticCave = true;
+            // Keep the actor's entire body in the visible section, including at a section seam.
+            cutCeiling = ceilingFor(y + 1.8);
+        } else if (cutCeiling != null) {
+            cutCeiling = ceilingFor(y);
+        }
     }
 
     void toggleIsometric() { isometric = !isometric; }
@@ -59,11 +69,34 @@ final class TacticalView {
         return 16 * (Math.floorDiv(Mth.floor(y), 16) + 1);
     }
 
-    void toggleCutaway() { cutCeiling = cutCeiling == null ? ceilingFor(focusPlayerY) : null; }
+    private static boolean isBelowRoof(ClientLevel level, double x, double y, double z) {
+        var feet = BlockPos.containing(x, y, z);
+        if (!ChunkResidency.loaded(level, feet)
+                || level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, feet.getX(), feet.getZ()) - y < 6) return false;
+        // A low Y under open sky, water or a treetop is not an indoor/underground focus.
+        for (int dy = 2; dy <= 64; dy++) {
+            var p = feet.above(dy);
+            if (level.getBlockState(p).isSolidRender()) return true;
+        }
+        return false;
+    }
+
+    boolean automaticCave() { return automaticCave; }
+    int focusDepth() { return Mth.floor(focusPlayerY); }
+
+    void toggleCutaway() {
+        automaticCave = false;
+        cutCeiling = cutCeiling == null ? ceilingFor(focusPlayerY) : null;
+    }
 
     boolean changeCutaway(int direction) {
-        if (cutCeiling == null) return false;
-        cutCeiling = Math.clamp(cutCeiling + 16 * direction, -2048, 2048);
+        var terrain = source();
+        if (terrain == null) return false;
+        var level = terrain.level();
+        int minimum = ceilingFor(level.getMinY());
+        int maximum = ceilingFor(level.getMaxY());
+        int base = cutCeiling != null ? cutCeiling : ceilingFor(focusPlayerY);
+        cutCeiling = Math.clamp(base + 16 * direction, minimum, maximum);
         return true;
     }
 
@@ -108,17 +141,20 @@ final class TacticalView {
         if (level != null && ChunkResidency.loaded(level, bx >> 4, bz >> 4))
             lastSurface = (double) level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
         double focusY = lastSurface != null ? lastSurface : client.player.getY();
-        if (cutCeiling != null) focusY = Math.min(focusY, cutCeiling - 6d);
+        if (automaticCave) focusY = Math.min(focusPlayerY + .85, cutCeiling - 1d);
+        else if (cutCeiling != null) focusY = Math.min(focusY, cutCeiling - 6d);
         var focus = new Vec3(centerX, focusY, centerZ);
         float tilt = isometric ? ISO_PITCH : PITCH;
         float fov = isometric ? ISO_FOV : 0f;
         double boomHeight = isometric ? height * 1.65 : height;
+        // Keep an underground locate shot inside its local cut footprint, even after a wide surface zoom.
+        if (automaticCave) boomHeight = Math.min(20d, boomHeight);
         var direction = Vec3.directionFromRotation(tilt, yaw);
         var origin = focus.subtract(direction.scale(boomHeight / -direction.y));
         // If the boom would intersect a hill or tree, raise it above that
         // column. The camera does not require a render-distance or player move.
         int ox = Mth.floor(origin.x), oz = Mth.floor(origin.z);
-        if (level != null && ChunkResidency.loaded(level, ox >> 4, oz >> 4)) {
+        if (!automaticCave && level != null && ChunkResidency.loaded(level, ox >> 4, oz >> 4)) {
             double roof = level.getHeight(Heightmap.Types.MOTION_BLOCKING, ox, oz) + 1.5;
             if (origin.y < roof) {
                 origin = new Vec3(origin.x, roof, origin.z);
